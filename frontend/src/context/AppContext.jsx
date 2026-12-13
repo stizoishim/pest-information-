@@ -21,7 +21,7 @@ const DEFAULT_PROFILE = {
 };
 
 const DEFAULT_PREFERENCES = {
-  language: "English",
+  language: "English (India)",
   enterToSend: true,
   showTimestamps: true,
   autoScroll: true,

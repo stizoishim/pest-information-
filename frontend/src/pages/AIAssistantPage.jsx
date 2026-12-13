@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Bot,
@@ -7,6 +7,8 @@ import {
   ImagePlus,
   Loader2,
   MessageSquarePlus,
+  Mic,
+  MicOff,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
@@ -17,12 +19,20 @@ import {
   Trash2,
   UploadCloud,
   User,
+  Volume2,
   X,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { analyzeCropImage, sendAssistantMessage } from "../services/chatService";
+import { resolveLanguageOption } from "../config/languages";
+import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
+import { useSpeechSynthesis } from "../hooks/useSpeechSynthesis";
 import { StatusBadge } from "../components/StatusBadge";
 import { ImageAnalysisCard } from "../components/ImageAnalysisCard";
+import {
+  LanguageSelector,
+  SpeechPlaybackControls,
+} from "../components/VoiceControls";
 
 const SUGGESTED_QUESTIONS = [
   "What are crop pests?",
@@ -52,10 +62,13 @@ export function AIAssistantPage() {
     addMessagesToConversation,
     clearConversation,
     preferences,
+    setPreferences,
     prefilledPrompt,
     setPrefilledPrompt,
     navigateTo,
   } = useApp();
+
+  const selectedLanguage = resolveLanguageOption(preferences.language);
 
   const [inputValue, setInputValue] = useState("");
   const [selectedImage, setSelectedImage] = useState(null);
@@ -67,9 +80,54 @@ export function AIAssistantPage() {
   const [lastFailedPayload, setLastFailedPayload] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
   const [historySidebarOpen, setHistorySidebarOpen] = useState(true);
+  const [showSuggestionsBar, setShowSuggestionsBar] = useState(true);
 
   const fileInputRef = useRef(null);
-  const messagesEndRef = useRef(null);
+  const messageListRef = useRef(null);
+
+  const handleFinalTranscript = useCallback((transcript) => {
+    setInputValue((prev) => {
+      const trimmed = prev.trim();
+      return trimmed ? `${trimmed} ${transcript}` : transcript;
+    });
+  }, []);
+
+  const recognition = useSpeechRecognition({
+    onFinalTranscript: handleFinalTranscript,
+  });
+
+  const speech = useSpeechSynthesis();
+
+  const hasBrowserVoiceForSelectedLang =
+    !speech.isSupported ||
+    speech.voices.length === 0 ||
+    speech.hasVoiceForLanguage(selectedLanguage.code);
+
+  const handleLanguageChange = (nextLang) => {
+    if (recognition.isRecording) {
+      recognition.stopListening();
+    }
+    if (speech.playbackState !== "idle") {
+      speech.stop();
+    }
+    recognition.clearVoiceError();
+    speech.clearTtsNotice();
+    setPreferences((prev) => ({
+      ...prev,
+      language: nextLang.promptLanguage,
+    }));
+  };
+
+  const handleToggleMic = () => {
+    if (recognition.isRecording) {
+      recognition.stopListening();
+      return;
+    }
+    if (speech.playbackState !== "idle") {
+      speech.stop();
+    }
+    recognition.startListening(selectedLanguage.code, selectedLanguage.label);
+  };
 
   useEffect(() => {
     if (prefilledPrompt) {
@@ -79,8 +137,12 @@ export function AIAssistantPage() {
   }, [prefilledPrompt, setPrefilledPrompt]);
 
   useEffect(() => {
-    if (preferences.autoScroll && messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
+    if (preferences.autoScroll && messageListRef.current) {
+      const container = messageListRef.current;
+      container.scrollTo({
+        top: container.scrollHeight,
+        behavior: "smooth",
+      });
     }
   }, [activeConversation?.messages?.length, sending, preferences.autoScroll]);
 
@@ -180,7 +242,7 @@ export function AIAssistantPage() {
           imageFile,
           question: text,
           history,
-          language: preferences.language,
+          language: selectedLanguage.promptLanguage,
         });
 
         addMessagesToConversation(conversationId, [
@@ -191,6 +253,8 @@ export function AIAssistantPage() {
             provider: response.provider,
             content: response.reply,
             structuredAnalysis: response.analysis,
+            languageCode: selectedLanguage.code,
+            languageLabel: selectedLanguage.label,
             timestamp: response.created_at || new Date().toISOString(),
           },
         ]);
@@ -199,7 +263,7 @@ export function AIAssistantPage() {
           conversationId,
           message: text,
           history,
-          language: preferences.language,
+          language: selectedLanguage.promptLanguage,
         });
 
         addMessagesToConversation(conversationId, [
@@ -208,6 +272,8 @@ export function AIAssistantPage() {
             role: "assistant",
             model: response.model,
             content: response.reply,
+            languageCode: selectedLanguage.code,
+            languageLabel: selectedLanguage.label,
             timestamp: response.created_at || new Date().toISOString(),
           },
         ]);
@@ -229,6 +295,10 @@ export function AIAssistantPage() {
   };
 
   const handleSend = async (overrideText = null) => {
+    if (recognition.isRecording) {
+      recognition.stopListening();
+    }
+
     const text = (overrideText ?? inputValue).trim();
     const attachedFile = overrideText === null ? selectedImage : null;
     if (!text && !attachedFile) return;
@@ -312,7 +382,7 @@ export function AIAssistantPage() {
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="relative mx-auto flex h-[calc(100vh-11rem)] min-h-[580px] max-w-7xl overflow-hidden rounded-3xl border border-emerald-900/10 bg-white shadow-sm dark:border-emerald-500/20 dark:bg-[#0e1913]"
+      className="relative mx-auto flex h-full min-h-0 w-full max-w-7xl flex-1 overflow-hidden rounded-3xl border border-emerald-900/10 bg-white shadow-sm dark:border-emerald-500/20 dark:bg-[#0e1913]"
     >
       {/* Drag-and-Drop Overlay */}
       {isDragging && (
@@ -329,14 +399,17 @@ export function AIAssistantPage() {
 
       {/* Chat History Inner Sidebar */}
       {historySidebarOpen && (
-        <aside className="hidden w-72 shrink-0 flex-col border-r border-emerald-900/10 bg-emerald-50/40 dark:border-emerald-500/15 dark:bg-[#0a140f] md:flex">
-          <div className="flex items-center justify-between border-b border-emerald-900/10 p-4 dark:border-emerald-500/15">
+        <aside className="hidden min-h-0 w-72 shrink-0 flex-col border-r border-emerald-900/10 bg-emerald-50/40 dark:border-emerald-500/15 dark:bg-[#0a140f] md:flex">
+          <div className="flex shrink-0 items-center justify-between border-b border-emerald-900/10 p-4 dark:border-emerald-500/15">
             <span className="text-xs font-bold uppercase tracking-wider text-emerald-900/70 dark:text-emerald-300/75">
               Conversations
             </span>
             <button
               type="button"
-              onClick={() => createNewConversation("New Pest Inquiry")}
+              onClick={() => {
+                speech.stop();
+                createNewConversation("New Pest Inquiry");
+              }}
               className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-800 dark:bg-emerald-600 cursor-pointer"
             >
               <MessageSquarePlus className="h-3.5 w-3.5" />
@@ -344,7 +417,7 @@ export function AIAssistantPage() {
             </button>
           </div>
 
-          <div className="flex-1 space-y-1.5 overflow-y-auto p-3">
+          <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-3">
             {conversations.length === 0 ? (
               <p className="p-3 text-xs text-emerald-900/60 dark:text-emerald-200/60">
                 No conversations yet. Click &ldquo;New&rdquo; to start.
@@ -357,6 +430,7 @@ export function AIAssistantPage() {
                     key={conv.id}
                     type="button"
                     onClick={() => {
+                      speech.stop();
                       setChatError(null);
                       setLastFailedPayload(null);
                       setActiveConversationId(conv.id);
@@ -403,9 +477,9 @@ export function AIAssistantPage() {
       )}
 
       {/* Main Chat Pane */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Chat Header & Connection Status */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-900/10 bg-white/90 px-4 py-3 dark:border-emerald-500/15 dark:bg-[#101d16] sm:px-6">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Chat Header & Language / Connection Controls */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-emerald-900/10 bg-white/90 px-4 py-3 dark:border-emerald-500/15 dark:bg-[#101d16] sm:px-6">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -459,19 +533,30 @@ export function AIAssistantPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <LanguageSelector
+              selectedLanguage={selectedLanguage}
+              onChangeLanguage={handleLanguageChange}
+              disabled={sending}
+            />
+
             <button
               type="button"
-              onClick={() => createNewConversation("New Pest Inquiry")}
+              onClick={() => {
+                speech.stop();
+                createNewConversation("New Pest Inquiry");
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-900/10 px-3 py-1.5 text-xs font-medium text-emerald-900 hover:bg-emerald-50 dark:border-emerald-500/20 dark:text-emerald-100 dark:hover:bg-emerald-900/40 md:hidden cursor-pointer"
             >
               <MessageSquarePlus className="h-3.5 w-3.5" />
               New
             </button>
+
             {activeConversation && messages.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
+                  speech.stop();
                   setChatError(null);
                   setLastFailedPayload(null);
                   clearConversation(activeConversation.id);
@@ -487,7 +572,7 @@ export function AIAssistantPage() {
 
         {/* Live AI Status Banner when AI is not ready or backend is offline */}
         {(!healthLoading && health?.status !== "ok") || (!aiStatusLoading && health?.status === "ok" && !aiStatus?.ready) ? (
-          <div className="border-b border-amber-500/20 bg-amber-50/80 px-4 py-2 text-xs text-amber-950 dark:border-amber-400/15 dark:bg-amber-950/30 dark:text-amber-200 sm:px-6">
+          <div className="shrink-0 border-b border-amber-500/20 bg-amber-50/80 px-4 py-2 text-xs text-amber-950 dark:border-amber-400/15 dark:bg-amber-950/30 dark:text-amber-200 sm:px-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>
                 <strong>AI Service Notice:</strong>{" "}
@@ -507,8 +592,36 @@ export function AIAssistantPage() {
           </div>
         ) : null}
 
+        {/* Browser Voice / Language Support Advisory */}
+        {(!recognition.isSupported || !hasBrowserVoiceForSelectedLang || speech.ttsNotice) && (
+          <div className="shrink-0 border-b border-emerald-900/10 bg-emerald-50/60 px-4 py-1.5 text-[11px] text-emerald-950/85 dark:border-emerald-500/15 dark:bg-emerald-950/35 dark:text-emerald-200/85 sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                {speech.ttsNotice
+                  ? speech.ttsNotice
+                  : !recognition.isSupported
+                  ? "Browser speech-to-text is unavailable here (supported on Chrome/Edge). Typed questions and photo uploads work normally."
+                  : `No dedicated local browser voice was found for ${selectedLanguage.label} (${selectedLanguage.code}); text responses work in ${selectedLanguage.label}, while voice input/playback depends on browser language support.`}
+              </span>
+              {speech.ttsNotice && (
+                <button
+                  type="button"
+                  onClick={speech.clearTtsNotice}
+                  className="font-semibold underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Message Feed */}
-        <div className="flex-1 overflow-y-auto px-4 py-5 space-y-4 sm:px-6">
+        <div
+          ref={messageListRef}
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-5 sm:px-6"
+        >
           {messages.length === 0 ? (
             <div className="mx-auto max-w-2xl py-6 text-center space-y-5">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-600/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
@@ -516,11 +629,12 @@ export function AIAssistantPage() {
               </div>
               <div>
                 <h3 className="text-lg font-bold text-emerald-950 dark:text-emerald-50">
-                  Ask or Upload a Crop Photo for Pest Analysis
+                  Ask by Voice, Text, or Crop Photo
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-emerald-900/70 dark:text-emerald-200/70">
-                  Ask about crop pests and IPM, or upload/drag-and-drop a crop leaf photo (JPG,
-                  PNG, WEBP) for structured AI visual inspection and follow-up discussion.
+                  Tap the microphone to speak in {selectedLanguage.label}, type your pest
+                  question, or upload/drag-and-drop a crop photo (JPG, PNG, WEBP) for structured AI
+                  analysis.
                 </p>
               </div>
 
@@ -542,6 +656,8 @@ export function AIAssistantPage() {
             messages.map((msg) => {
               const isUser = msg.role === "user";
               const isSystem = msg.role === "system";
+              const msgLangCode = msg.languageCode || selectedLanguage.code;
+              const msgLangLabel = msg.languageLabel || selectedLanguage.label;
 
               return (
                 <div
@@ -561,10 +677,10 @@ export function AIAssistantPage() {
                   )}
 
                   <div
-                    className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-xs ${
+                    className={`min-w-0 break-words rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-xs ${
                       msg.structuredAnalysis
                         ? "w-full max-w-[92%] sm:max-w-[85%]"
-                        : "max-w-[82%] sm:max-w-[74%]"
+                        : "max-w-[85%] sm:max-w-[76%]"
                     } ${
                       isUser
                         ? "bg-emerald-700 text-white dark:bg-emerald-600"
@@ -603,7 +719,7 @@ export function AIAssistantPage() {
                       <p className="whitespace-pre-line text-xs sm:text-sm">{msg.content}</p>
                     )}
 
-                    <div className="mt-2 flex items-center justify-between gap-4">
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-emerald-900/5 pt-2 dark:border-emerald-500/10">
                       {preferences.showTimestamps && (
                         <span
                           className={`text-[10px] ${
@@ -620,24 +736,34 @@ export function AIAssistantPage() {
                         </span>
                       )}
 
-                      {!isUser && (
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(msg.id, msg.content)}
-                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-emerald-800/80 transition hover:bg-emerald-900/10 dark:text-emerald-200/80 dark:hover:bg-white/10 cursor-pointer"
-                        >
-                          {copiedId === msg.id ? (
-                            <>
-                              <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                              Copied
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              Copy
-                            </>
-                          )}
-                        </button>
+                      {!isUser && !isSystem && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <SpeechPlaybackControls
+                            messageId={msg.id}
+                            text={msg.content}
+                            langCode={msgLangCode}
+                            langLabel={msgLangLabel}
+                            speech={speech}
+                          />
+
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(msg.id, msg.content)}
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-emerald-800/80 transition hover:bg-emerald-900/10 dark:text-emerald-200/80 dark:hover:bg-white/10 cursor-pointer"
+                          >
+                            {copiedId === msg.id ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                Copy
+                              </>
+                            )}
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -672,31 +798,88 @@ export function AIAssistantPage() {
             </div>
           )}
 
-          <div ref={messagesEndRef} />
-        </div>
+          </div>
 
-        {/* Suggested Quick Chips when conversation has messages */}
+        {/* Suggested Quick Chips when conversation has messages (wrapped cleanly, no horizontal scroll) */}
         {messages.length > 0 && (
-          <div className="flex items-center gap-2 overflow-x-auto border-t border-emerald-900/10 bg-emerald-50/30 px-4 py-2 dark:border-emerald-500/15 dark:bg-[#0b1510]">
-            <span className="shrink-0 text-[11px] font-semibold text-emerald-900/60 dark:text-emerald-300/60">
-              Suggested:
-            </span>
-            {SUGGESTED_QUESTIONS.map((q) => (
+          <div className="shrink-0 border-t border-emerald-900/10 bg-emerald-50/30 px-4 py-2 dark:border-emerald-500/15 dark:bg-[#0b1510] sm:px-6">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-emerald-900/65 dark:text-emerald-300/65">
+                Suggested Questions
+              </span>
               <button
-                key={q}
                 type="button"
-                onClick={() => handleSend(q)}
-                disabled={sending}
-                className="shrink-0 rounded-full border border-emerald-900/10 bg-white px-3 py-1 text-[11px] font-medium text-emerald-900 transition hover:border-emerald-600/35 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-100 cursor-pointer"
+                onClick={() => setShowSuggestionsBar((prev) => !prev)}
+                className="text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400 cursor-pointer"
               >
-                {q}
+                {showSuggestionsBar ? "Hide" : "Show"}
               </button>
-            ))}
+            </div>
+            {showSuggestionsBar && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {SUGGESTED_QUESTIONS.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => handleSend(q)}
+                    disabled={sending}
+                    className="max-w-full rounded-full border border-emerald-900/10 bg-white px-3 py-1 text-left text-[11px] font-medium text-emerald-900 transition hover:border-emerald-600/35 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-100 cursor-pointer"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
         {/* Composer Area */}
-        <div className="border-t border-emerald-900/10 bg-white p-3 dark:border-emerald-500/15 dark:bg-[#101d16] sm:p-4">
+        <div className="shrink-0 border-t border-emerald-900/10 bg-white p-3 dark:border-emerald-500/15 dark:bg-[#101d16] sm:p-4">
+          {/* Active Recording Status Banner */}
+          {recognition.isRecording && (
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-950 dark:text-emerald-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-500 opacity-75" />
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-600" />
+                </span>
+                <span className="font-semibold">
+                  Listening ({selectedLanguage.label})...
+                </span>
+                <span className="truncate italic opacity-80">
+                  {recognition.interimText
+                    ? `"${recognition.interimText}"`
+                    : "Speak your question. Audio is processed locally and never saved."}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={recognition.stopListening}
+                className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 cursor-pointer"
+              >
+                Stop
+              </button>
+            </div>
+          )}
+
+          {/* Voice Input Error Banner */}
+          {recognition.voiceError && (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:bg-amber-950/40 dark:text-amber-200">
+              <div className="flex items-center gap-2">
+                <MicOff className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                <span>{recognition.voiceError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={recognition.clearVoiceError}
+                aria-label="Dismiss voice notice"
+                className="cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {chatError && (
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
               <div className="flex items-center gap-2">
@@ -791,17 +974,43 @@ export function AIAssistantPage() {
               <ImagePlus className="h-5 w-5" />
             </button>
 
+            <button
+              type="button"
+              onClick={handleToggleMic}
+              disabled={sending}
+              aria-pressed={recognition.isRecording}
+              aria-label={recognition.isRecording ? "Stop voice input" : "Start voice input"}
+              title={
+                recognition.isRecording
+                  ? "Stop recording"
+                  : `Speak question in ${selectedLanguage.label}`
+              }
+              className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-50 cursor-pointer ${
+                recognition.isRecording
+                  ? "border-rose-500 bg-rose-600 text-white shadow-md shadow-rose-500/30 animate-pulse"
+                  : "border-emerald-900/15 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+              }`}
+            >
+              {recognition.isRecording ? (
+                <MicOff className="h-5 w-5" />
+              ) : (
+                <Mic className="h-5 w-5" />
+              )}
+            </button>
+
             <textarea
               rows={1}
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={
-                selectedImage
-                  ? "Optional: ask a question about this crop photo (or press Send to analyze)..."
+                recognition.isRecording
+                  ? `Listening in ${selectedLanguage.label}... recognized words appear here to edit`
+                  : selectedImage
+                  ? "Ask by voice or text about this crop photo (or click Analyze)..."
                   : preferences.enterToSend
-                  ? "Ask about crop pests, symptoms, or drop a photo (Enter to send)..."
-                  : "Ask about crop pests, symptoms, or drop a photo..."
+                  ? `Ask in ${selectedLanguage.label} by voice or text (Enter to send)...`
+                  : `Ask in ${selectedLanguage.label} by voice or text...`
               }
               className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-emerald-900/15 bg-emerald-50/40 px-3.5 py-2.5 text-sm text-emerald-950 placeholder:text-emerald-900/45 focus:border-emerald-600 focus:outline-none dark:border-emerald-500/20 dark:bg-[#0b1610] dark:text-emerald-50 dark:placeholder:text-emerald-200/40"
             />
@@ -820,7 +1029,7 @@ export function AIAssistantPage() {
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-900/60 dark:text-emerald-200/60">
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-              Educational analysis only — consult an agricultural expert before applying treatments.
+              Educational guidance only — consult an agricultural expert before applying treatments.
             </span>
             <button
               type="button"

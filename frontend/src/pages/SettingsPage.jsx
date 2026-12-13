@@ -11,8 +11,9 @@ import {
 import { useTheme } from "../context/ThemeContext";
 import { useApp } from "../context/AppContext";
 import { DEMONSTRATION_CROPS } from "../data/cropsData";
+import { VOICE_LANGUAGES, resolveLanguageOption } from "../config/languages";
 
-const LANGUAGES = ["English", "Hindi", "Spanish", "French"];
+const LANGUAGES = VOICE_LANGUAGES.map((l) => l.promptLanguage);
 
 export function SettingsPage() {
   const { theme, setTheme } = useTheme();
@@ -185,11 +186,11 @@ export function SettingsPage() {
             </h2>
           </div>
           <p className="mt-1 text-xs text-emerald-900/65 dark:text-emerald-200/65">
-            Preferred response language for upcoming Phase 3 multilingual AI support.
+            Preferred response &amp; voice language for AI Assistant and speech controls.
           </p>
           <select
             aria-label="Select preferred language"
-            value={preferences.language}
+            value={resolveLanguageOption(preferences.language).promptLanguage}
             onChange={(e) => {
               setPreferences((p) => ({ ...p, language: e.target.value }));
               triggerSaved();

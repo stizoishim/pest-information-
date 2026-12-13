@@ -90,6 +90,7 @@ export function AppLayout({ children }) {
 
   const unreadCount = notifications.filter((n) => !n.read).length;
   const pageMeta = PAGE_TITLES[activePage] || PAGE_TITLES.dashboard;
+  const isChatPage = activePage === "assistant";
 
   const handleNavClick = (pageId) => {
     navigateTo(pageId);
@@ -97,7 +98,11 @@ export function AppLayout({ children }) {
   };
 
   return (
-    <div className="min-h-screen flex bg-[#f6faf7] text-[#10261b] dark:bg-[#08120d] dark:text-[#e9f5ee] transition-colors duration-200">
+    <div
+      className={`flex bg-[#f6faf7] text-[#10261b] dark:bg-[#08120d] dark:text-[#e9f5ee] transition-colors duration-200 ${
+        isChatPage ? "h-dvh overflow-hidden" : "min-h-screen"
+      }`}
+    >
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -205,9 +210,9 @@ export function AppLayout({ children }) {
       </aside>
 
       {/* Main Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className={`flex min-w-0 flex-1 flex-col ${isChatPage ? "min-h-0 overflow-hidden" : ""}`}>
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-emerald-900/10 bg-white/85 px-4 backdrop-blur-md dark:border-emerald-500/15 dark:bg-[#0b1610]/85 sm:px-6">
+        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-emerald-900/10 bg-white/85 px-4 backdrop-blur-md dark:border-emerald-500/15 dark:bg-[#0b1610]/85 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -371,10 +376,18 @@ export function AppLayout({ children }) {
         </header>
 
         {/* Main Content */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+        <main
+          className={`flex-1 ${
+            isChatPage
+              ? "flex min-h-0 flex-col overflow-hidden p-2 sm:p-4 lg:p-5"
+              : "p-4 sm:p-6 lg:p-8"
+          }`}
+        >
+          {children}
+        </main>
 
         {/* Persistent Advisory Footer */}
-        <footer className="border-t border-emerald-900/10 bg-white/60 px-4 py-3 text-xs text-emerald-900/75 dark:border-emerald-500/15 dark:bg-[#0b1610]/70 dark:text-emerald-200/70 sm:px-6">
+        <footer className="shrink-0 border-t border-emerald-900/10 bg-white/60 px-4 py-2.5 text-xs text-emerald-900/75 dark:border-emerald-500/15 dark:bg-[#0b1610]/70 dark:text-emerald-200/70 sm:px-6">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
             <span>
               <strong>Educational Advisory:</strong> Always consult a qualified local agricultural
