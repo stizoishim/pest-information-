@@ -27,7 +27,7 @@ def get_supabase_client(settings: Optional[Settings] = None) -> Optional[Client]
         cfg.supabase_service_role_key.strip() or cfg.supabase_anon_key.strip()
     )
     try:
-        _supabase_client = create_client(cfg.supabase_url.strip(), api_key)
+        _supabase_client = create_client(cfg.normalized_supabase_url, api_key)
         _supabase_init_error = None
         return _supabase_client
     except Exception as exc:

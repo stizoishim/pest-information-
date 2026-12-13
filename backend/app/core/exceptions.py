@@ -64,11 +64,16 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def http_exception_handler(
         _request: Request, exc: StarletteHTTPException
     ) -> JSONResponse:
+        safe_message = (
+            "An internal server error occurred."
+            if exc.status_code >= 500
+            else str(exc.detail)
+        )
         return JSONResponse(
             status_code=exc.status_code,
             content=_build_error_payload(
                 code="http_error",
-                message=str(exc.detail),
+                message=safe_message,
                 status_code=exc.status_code,
             ),
         )
@@ -77,13 +82,21 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def validation_exception_handler(
         _request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        safe_errors = [
+            {
+                "loc": err.get("loc"),
+                "msg": err.get("msg"),
+                "type": err.get("type"),
+            }
+            for err in exc.errors()
+        ]
         return JSONResponse(
             status_code=422,
             content=_build_error_payload(
                 code="validation_error",
                 message="Request validation failed.",
                 status_code=422,
-                details=jsonable_encoder(exc.errors()),
+                details=jsonable_encoder(safe_errors),
             ),
         )
 

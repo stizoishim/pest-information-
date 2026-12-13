@@ -1,4 +1,4 @@
-import { apiRequest } from "./apiClient";
+import { apiRequest } from "./apiClient.js";
 
 export async function fetchAiStatus() {
   return apiRequest("/api/ai/status", {
@@ -7,10 +7,31 @@ export async function fetchAiStatus() {
   });
 }
 
-export async function createBackendConversation() {
+export async function fetchConversations() {
+  return apiRequest("/api/conversations", {
+    method: "GET",
+    timeoutMs: 10000,
+    requiresAuth: true,
+  });
+}
+
+export async function fetchConversationDetail(conversationId) {
+  return apiRequest(`/api/conversations/${encodeURIComponent(conversationId)}`, {
+    method: "GET",
+    timeoutMs: 10000,
+    requiresAuth: true,
+  });
+}
+
+export async function createBackendConversation({
+  title = "New Pest Inquiry",
+  language = "English (India)",
+} = {}) {
   return apiRequest("/api/chat/new", {
     method: "POST",
-    timeoutMs: 8000,
+    timeoutMs: 10000,
+    requiresAuth: true,
+    body: JSON.stringify({ title, language }),
   });
 }
 
@@ -18,7 +39,8 @@ export async function clearBackendConversation(conversationId) {
   if (!conversationId) return null;
   return apiRequest(`/api/chat/${encodeURIComponent(conversationId)}`, {
     method: "DELETE",
-    timeoutMs: 8000,
+    timeoutMs: 10000,
+    requiresAuth: true,
   });
 }
 
@@ -26,14 +48,15 @@ export async function sendAssistantMessage({
   conversationId,
   message,
   history = [],
-  language = "English",
+  language = "English (India)",
   imageDataUrl = null,
 }) {
   return apiRequest("/api/chat", {
     method: "POST",
     timeoutMs: 35000,
+    requiresAuth: true,
     body: JSON.stringify({
-      conversation_id: conversationId,
+      conversation_id: conversationId || null,
       message,
       history,
       language,
@@ -47,7 +70,7 @@ export async function analyzeCropImage({
   imageFile,
   question,
   history = [],
-  language = "English",
+  language = "English (India)",
 }) {
   const formData = new FormData();
   formData.append("image", imageFile);
@@ -59,11 +82,12 @@ export async function analyzeCropImage({
     formData.append("conversation_id", conversationId);
   }
   formData.append("history", JSON.stringify(history));
-  formData.append("language", language || "English");
+  formData.append("language", language || "English (India)");
 
   return apiRequest("/api/analyze-image", {
     method: "POST",
     timeoutMs: 45000,
+    requiresAuth: true,
     body: formData,
   });
 }

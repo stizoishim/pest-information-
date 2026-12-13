@@ -58,7 +58,12 @@ export function AIAssistantPage() {
     activeConversationId,
     setActiveConversationId,
     activeConversation,
+    conversationDetailLoading,
+    conversationsError,
     createNewConversation,
+    resolveBackendConversationId,
+    retryActiveConversationHydration,
+    promoteConversationId,
     addMessagesToConversation,
     clearConversation,
     preferences,
@@ -84,6 +89,22 @@ export function AIAssistantPage() {
 
   const fileInputRef = useRef(null);
   const messageListRef = useRef(null);
+  const pendingPreviewUrlRef = useRef("");
+
+  useEffect(() => {
+    return () => {
+      if (
+        pendingPreviewUrlRef.current &&
+        pendingPreviewUrlRef.current.startsWith("blob:")
+      ) {
+        try {
+          URL.revokeObjectURL(pendingPreviewUrlRef.current);
+        } catch {
+          // Ignore revocation errors on unmount
+        }
+      }
+    };
+  }, []);
 
   const handleFinalTranscript = useCallback((transcript) => {
     setInputValue((prev) => {
@@ -169,15 +190,25 @@ export function AIAssistantPage() {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
+    if (
+      pendingPreviewUrlRef.current &&
+      pendingPreviewUrlRef.current.startsWith("blob:")
+    ) {
+      try {
+        URL.revokeObjectURL(pendingPreviewUrlRef.current);
+      } catch {
+        // Ignore revocation errors
+      }
+    }
+
+    try {
+      const objectUrl = URL.createObjectURL(file);
+      pendingPreviewUrlRef.current = objectUrl;
       setSelectedImage(file);
-      setImagePreviewUrl(typeof reader.result === "string" ? reader.result : "");
-    };
-    reader.onerror = () => {
-      setChatError("Could not read the selected image file.");
-    };
-    reader.readAsDataURL(file);
+      setImagePreviewUrl(objectUrl);
+    } catch {
+      setChatError("Could not generate an image preview for the selected file.");
+    }
   };
 
   const handleImageSelect = (event) => {
@@ -206,7 +237,19 @@ export function AIAssistantPage() {
     }
   };
 
-  const removeSelectedImage = () => {
+  const removeSelectedImage = ({ revoke = true } = {}) => {
+    if (
+      revoke &&
+      pendingPreviewUrlRef.current &&
+      pendingPreviewUrlRef.current.startsWith("blob:")
+    ) {
+      try {
+        URL.revokeObjectURL(pendingPreviewUrlRef.current);
+      } catch {
+        // Ignore revocation errors
+      }
+    }
+    pendingPreviewUrlRef.current = "";
     setSelectedImage(null);
     setImagePreviewUrl("");
     if (fileInputRef.current) {
@@ -225,7 +268,8 @@ export function AIAssistantPage() {
   };
 
   const submitToBackend = async ({
-    conversationId,
+    localConvId,
+    backendConversationId,
     text,
     history,
     imageFile,
@@ -238,14 +282,19 @@ export function AIAssistantPage() {
     try {
       if (imageFile) {
         const response = await analyzeCropImage({
-          conversationId,
+          conversationId: backendConversationId,
           imageFile,
           question: text,
           history,
           language: selectedLanguage.promptLanguage,
         });
 
-        addMessagesToConversation(conversationId, [
+        const resolvedConvId = response.conversation_id || localConvId;
+        if (response.conversation_id) {
+          promoteConversationId(localConvId, response.conversation_id);
+        }
+
+        addMessagesToConversation(resolvedConvId, [
           {
             id: `msg-ai-${Date.now()}`,
             role: "assistant",
@@ -260,17 +309,23 @@ export function AIAssistantPage() {
         ]);
       } else {
         const response = await sendAssistantMessage({
-          conversationId,
+          conversationId: backendConversationId,
           message: text,
           history,
           language: selectedLanguage.promptLanguage,
         });
 
-        addMessagesToConversation(conversationId, [
+        const resolvedConvId = response.conversation_id || localConvId;
+        if (response.conversation_id) {
+          promoteConversationId(localConvId, response.conversation_id);
+        }
+
+        addMessagesToConversation(resolvedConvId, [
           {
             id: `msg-ai-${Date.now()}`,
             role: "assistant",
             model: response.model,
+            provider: response.provider,
             content: response.reply,
             languageCode: selectedLanguage.code,
             languageLabel: selectedLanguage.label,
@@ -283,7 +338,8 @@ export function AIAssistantPage() {
         err?.message || "Unable to reach the AI assistant right now. Please retry.";
       setChatError(errMessage);
       setLastFailedPayload({
-        conversationId,
+        localConvId,
+        backendConversationId,
         text,
         history,
         imageFile,
@@ -307,14 +363,19 @@ export function AIAssistantPage() {
     const effectiveText =
       text || "Please analyze this uploaded crop image for visible pests, symptoms, or damage.";
     let targetConvId = activeConversationId;
-    let existingMessages = activeConversation?.messages || [];
+    let targetConv = activeConversation;
+    let existingMessages = targetConv?.messages || [];
 
-    if (!targetConvId || !activeConversation) {
+    // Do not append live queries into static sample demo conversations
+    if (!targetConvId || !targetConv || targetConv.isDemo) {
       targetConvId = createNewConversation(
         attachedFile ? `Image: ${attachedFile.name.slice(0, 30)}` : effectiveText.slice(0, 42)
       );
+      targetConv = null;
       existingMessages = [];
     }
+
+    let backendConversationId = targetConv?.isPersisted ? targetConv.id : null;
 
     const priorHistory = existingMessages
       .filter(
@@ -335,7 +396,8 @@ export function AIAssistantPage() {
 
     if (overrideText === null) {
       setInputValue("");
-      removeSelectedImage();
+      // Keep the blob preview URL alive inside the sent message during this active session
+      removeSelectedImage({ revoke: false });
     }
 
     const userMessage = {
@@ -353,8 +415,13 @@ export function AIAssistantPage() {
       attachedFile ? `Image: ${attachedFile.name.slice(0, 30)}` : effectiveText.slice(0, 42)
     );
 
+    if (!backendConversationId) {
+      backendConversationId = await resolveBackendConversationId(targetConvId);
+    }
+
     await submitToBackend({
-      conversationId: targetConvId,
+      localConvId: targetConvId,
+      backendConversationId,
       text: effectiveText,
       history: priorHistory,
       imageFile: attachedFile,
@@ -363,7 +430,13 @@ export function AIAssistantPage() {
 
   const handleRetry = async () => {
     if (!lastFailedPayload || sending) return;
-    await submitToBackend(lastFailedPayload);
+    const resolvedBackendId =
+      lastFailedPayload.backendConversationId ||
+      (await resolveBackendConversationId(lastFailedPayload.localConvId));
+    await submitToBackend({
+      ...lastFailedPayload,
+      backendConversationId: resolvedBackendId,
+    });
   };
 
   const handleKeyDown = (event) => {
@@ -462,7 +535,7 @@ export function AIAssistantPage() {
                           : "text-emerald-900/60 dark:text-emerald-200/60"
                       }`}
                     >
-                      {conv.messages.length} msgs •{" "}
+                      {conv.messages.length > 0 ? conv.messages.length : conv.messageCount || 0} msgs •{" "}
                       {new Date(conv.updatedAt).toLocaleTimeString([], {
                         hour: "2-digit",
                         minute: "2-digit",
@@ -617,12 +690,33 @@ export function AIAssistantPage() {
           </div>
         )}
 
+        {/* Database Persistence Error Notice */}
+        {conversationsError && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-50/90 px-4 py-2 text-xs text-rose-900 dark:bg-rose-950/40 dark:text-rose-200 sm:px-6">
+            <span>
+              <strong>History Sync Notice:</strong> {conversationsError}
+            </span>
+            <button
+              type="button"
+              onClick={retryActiveConversationHydration}
+              className="font-semibold underline cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         {/* Message Feed */}
         <div
           ref={messageListRef}
           className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-5 sm:px-6"
         >
-          {messages.length === 0 ? (
+          {conversationDetailLoading && messages.length === 0 ? (
+            <div className="flex h-full items-center justify-center py-10 text-xs text-emerald-900/70 dark:text-emerald-200/70">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin text-emerald-600" />
+              Loading persisted conversation messages...
+            </div>
+          ) : messages.length === 0 ? (
             <div className="mx-auto max-w-2xl py-6 text-center space-y-5">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-600/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
                 <Sparkles className="h-7 w-7" />
@@ -695,7 +789,7 @@ export function AIAssistantPage() {
                       </span>
                     )}
 
-                    {msg.imagePreview && (
+                    {msg.imagePreview ? (
                       <div className="mb-2.5 overflow-hidden rounded-xl border border-white/20">
                         <img
                           src={msg.imagePreview}
@@ -708,7 +802,12 @@ export function AIAssistantPage() {
                           </p>
                         )}
                       </div>
-                    )}
+                    ) : msg.imageName ? (
+                      <div className="mb-2 inline-flex items-center gap-1.5 rounded-lg bg-black/15 px-2.5 py-1 text-[11px] text-emerald-50">
+                        <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+                        <span>Analyzed photo: {msg.imageName} (image file not stored)</span>
+                      </div>
+                    ) : null}
 
                     {msg.structuredAnalysis ? (
                       <ImageAnalysisCard

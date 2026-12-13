@@ -305,6 +305,7 @@ class GeminiAgriculturalService:
         return {
             "reply": reply_text,
             "model": cfg.gemini_model,
+            "provider": "gemini",
         }
 
     async def analyze_image(

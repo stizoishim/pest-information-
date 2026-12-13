@@ -1,28 +1,46 @@
-from fastapi import FastAPI
+from typing import Optional
+
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes.chat import router as chat_router
 from app.api.routes.health import router as health_router
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 
 
-def create_app() -> FastAPI:
+def create_app(settings: Optional[Settings] = None) -> FastAPI:
     """Create and configure the FastAPI application instance."""
-    settings = get_settings()
+    cfg = settings or get_settings()
+    cfg.validate_production_requirements()
+
+    docs_disabled = cfg.is_production
 
     app = FastAPI(
-        title=settings.app_name,
-        version=settings.app_version,
+        title=cfg.app_name,
+        version=cfg.app_version,
         description="Modular backend for AI Pest Information Assistant.",
+        docs_url=None if docs_disabled else "/docs",
+        redoc_url=None if docs_disabled else "/redoc",
+        openapi_url=None if docs_disabled else "/openapi.json",
     )
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if cfg.is_production and request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["*"],
+        allow_origins=cfg.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "Accept"],
     )
 
     register_exception_handlers(app)
@@ -33,8 +51,8 @@ def create_app() -> FastAPI:
     @app.get("/", tags=["Root"])
     async def root() -> dict[str, str]:
         return {
-            "service": settings.app_name,
-            "version": settings.app_version,
+            "service": cfg.app_name,
+            "version": cfg.app_version,
             "health_endpoint": "/api/health",
             "ai_status_endpoint": "/api/ai/status",
         }

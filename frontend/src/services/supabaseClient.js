@@ -1,4 +1,3 @@
-import { createClient } from "@supabase/supabase-js";
 import { env } from "../config/env";
 
 let supabaseInstance = null;
@@ -8,7 +7,11 @@ export function isFrontendSupabaseConfigured() {
   return Boolean(env.supabaseUrl && env.supabaseAnonKey);
 }
 
-export function getSupabaseClient() {
+/**
+ * Lazy-load @supabase/supabase-js only when frontend Supabase credentials are
+ * explicitly configured, keeping the initial bundle lightweight.
+ */
+export async function getSupabaseClient() {
   if (!isFrontendSupabaseConfigured()) {
     return null;
   }
@@ -16,6 +19,7 @@ export function getSupabaseClient() {
     return supabaseInstance;
   }
   try {
+    const { createClient } = await import("@supabase/supabase-js");
     supabaseInstance = createClient(env.supabaseUrl, env.supabaseAnonKey);
     initError = null;
     return supabaseInstance;
@@ -30,20 +34,12 @@ export function getFrontendSupabaseStatus() {
     return {
       configured: false,
       ready: false,
-      message: "VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY not set yet.",
-    };
-  }
-  const client = getSupabaseClient();
-  if (client) {
-    return {
-      configured: true,
-      ready: true,
-      message: "Frontend Supabase client initialized.",
+      message: "Backend service-role persistence active (no frontend Supabase key needed).",
     };
   }
   return {
     configured: true,
-    ready: false,
-    message: initError || "Supabase client initialization failed.",
+    ready: true,
+    message: initError || "Frontend Supabase client configured.",
   };
 }

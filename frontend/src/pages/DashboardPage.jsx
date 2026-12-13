@@ -301,7 +301,7 @@ export function DashboardPage() {
                       </p>
                     </div>
                     <p className="mt-1 text-[11px] text-emerald-900/60 dark:text-emerald-200/60">
-                      {conv.messages.length} messages •{" "}
+                      {(conv.messages.length > 0 ? conv.messages.length : conv.messageCount || 0)} messages •{" "}
                       {new Date(conv.updatedAt).toLocaleDateString()}
                     </p>
                   </div>
@@ -312,7 +312,7 @@ export function DashboardPage() {
                         : "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
                     }`}
                   >
-                    {conv.isDemo ? "Demo" : "Local"}
+                    {conv.isDemo ? "Demo" : conv.isPersisted ? "Saved" : "Draft"}
                   </span>
                 </button>
               ))

@@ -1,4 +1,5 @@
-import { env } from "../config/env";
+import { env } from "../config/env.js";
+import { ensureClientToken, refreshClientToken } from "./clientAuth.js";
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = "network_error", details = null } = {}) {
@@ -10,12 +11,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiRequest(path, options = {}) {
+async function executeFetch(url, options, token) {
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? 8000;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-  const url = `${env.apiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
 
   try {
@@ -25,6 +24,7 @@ export async function apiRequest(path, options = {}) {
       headers: {
         Accept: "application/json",
         ...(!isFormData && options.body ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(options.headers || {}),
       },
     });
@@ -61,5 +61,30 @@ export async function apiRequest(path, options = {}) {
     );
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+export async function apiRequest(path, options = {}) {
+  const url = `${env.apiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+  const requiresAuth = Boolean(options.requiresAuth);
+
+  let token = null;
+  if (requiresAuth) {
+    token = await ensureClientToken(false);
+  }
+
+  try {
+    return await executeFetch(url, options, token);
+  } catch (err) {
+    if (
+      requiresAuth &&
+      err instanceof ApiError &&
+      err.status === 401 &&
+      !options._retriedAuth
+    ) {
+      const freshToken = await refreshClientToken(token || "");
+      return executeFetch(url, { ...options, _retriedAuth: true }, freshToken);
+    }
+    throw err;
   }
 }

@@ -1,17 +1,34 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { fetchHealthStatus } from "../services/healthService";
 import {
   clearBackendConversation,
+  createBackendConversation,
   fetchAiStatus,
+  fetchConversationDetail,
+  fetchConversations,
 } from "../services/chatService";
 import { getFrontendSupabaseStatus } from "../services/supabaseClient";
-
-const STORAGE_KEYS = {
-  conversations: "pest_assistant_conversations_v1",
-  profile: "pest_assistant_profile_v1",
-  preferences: "pest_assistant_preferences_v1",
-  consultations: "pest_assistant_consultations_v1",
-};
+import {
+  STORAGE_KEYS,
+  cleanupLocalStorageOnStartup,
+  loadJsonFromStorage,
+  sanitizeConversationsForStorage,
+  saveJsonToStorage,
+} from "../services/storageService";
+import {
+  appendUniqueMessages,
+  mapBackendDetailMessage,
+  mergeServerConversations,
+  preserveSessionImagePreviews,
+} from "../services/conversationSync";
 
 const DEFAULT_PROFILE = {
   name: "Farmer Guest",
@@ -30,7 +47,7 @@ const DEFAULT_PREFERENCES = {
   notifyExpertUpdates: true,
 };
 
-function createInitialDemoConversations() {
+export function createInitialDemoConversations() {
   const now = new Date();
   const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
@@ -40,6 +57,8 @@ function createInitialDemoConversations() {
       id: "demo-conv-ipm",
       title: "Sample: Tomato leaf holes & IPM overview",
       isDemo: true,
+      isPersisted: false,
+      needsHydration: false,
       createdAt: oneHourAgo,
       updatedAt: oneHourAgo,
       messages: [
@@ -63,6 +82,8 @@ function createInitialDemoConversations() {
       id: "demo-conv-aphids",
       title: "Sample: Identifying aphids on chilli shoots",
       isDemo: true,
+      isPersisted: false,
+      needsHydration: false,
       createdAt: yesterday,
       updatedAt: yesterday,
       messages: [
@@ -85,15 +106,21 @@ function createInitialDemoConversations() {
   ];
 }
 
-function loadFromStorage(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
+function revokeConversationBlobPreviews(conversation) {
+  if (!conversation || !Array.isArray(conversation.messages)) return;
+  for (const msg of conversation.messages) {
+    if (typeof msg?.imagePreview === "string" && msg.imagePreview.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(msg.imagePreview);
+      } catch {
+        // Ignore URL revocation errors
+      }
+    }
   }
 }
+
+// Run startup localStorage cleanup once before initial state hydration
+cleanupLocalStorageOnStartup();
 
 const AppContext = createContext(null);
 
@@ -112,7 +139,128 @@ export function AppProvider({ children }) {
   const [aiStatus, setAiStatus] = useState(null);
   const [aiStatusLoading, setAiStatusLoading] = useState(true);
 
+  // Persistent lightweight user profile & preferences
+  const [profile, setProfile] = useState(() =>
+    loadJsonFromStorage(STORAGE_KEYS.profile, DEFAULT_PROFILE)
+  );
+  const [preferences, setPreferences] = useState(() =>
+    loadJsonFromStorage(STORAGE_KEYS.preferences, DEFAULT_PREFERENCES)
+  );
+
+  // Conversations (persisted backend records + active drafts + sample demo previews)
+  const [conversations, setConversations] = useState(() => {
+    const savedDrafts = sanitizeConversationsForStorage(
+      loadJsonFromStorage(STORAGE_KEYS.conversations, [])
+    );
+    return [...savedDrafts, ...createInitialDemoConversations()];
+  });
+  const [activeConversationId, setActiveConversationId] = useState(() => {
+    const savedDrafts = sanitizeConversationsForStorage(
+      loadJsonFromStorage(STORAGE_KEYS.conversations, [])
+    );
+    return savedDrafts[0]?.id || "demo-conv-ipm";
+  });
+  const [conversationsLoading, setConversationsLoading] = useState(false);
+  const [conversationDetailLoading, setConversationDetailLoading] = useState(false);
+  const [deletingConversationId, setDeletingConversationId] = useState(null);
+  const [conversationsError, setConversationsError] = useState(null);
+
+  // Persistent local expert consultation requests
+  const [consultationRequests, setConsultationRequests] = useState(() =>
+    loadJsonFromStorage(STORAGE_KEYS.consultations, [])
+  );
+
+  // Notification read state
+  const [readNotifications, setReadNotifications] = useState([]);
+
+  // Sync guard refs
+  const hydratingIdsRef = useRef(new Set());
+  const failedHydrationIdsRef = useRef(new Set());
+  const pendingCreatePromisesRef = useRef(new Map());
+  const dismissedDemoIdsRef = useRef(new Set());
+
   const frontendSupabase = useMemo(() => getFrontendSupabaseStatus(), []);
+
+  const hydrateConversation = useCallback(async (convId, { force = false } = {}) => {
+    if (!convId) return;
+    if (hydratingIdsRef.current.has(convId)) return;
+    if (!force && failedHydrationIdsRef.current.has(convId)) return;
+
+    hydratingIdsRef.current.add(convId);
+    if (force) {
+      failedHydrationIdsRef.current.delete(convId);
+    }
+
+    setConversationDetailLoading(true);
+    setConversationsError(null);
+    try {
+      const detail = await fetchConversationDetail(convId);
+      const mappedMessages = (detail.messages || []).map(mapBackendDetailMessage);
+      failedHydrationIdsRef.current.delete(convId);
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== convId) return c;
+          const orderedMessages = preserveSessionImagePreviews(c.messages, mappedMessages);
+          return {
+            ...c,
+            title: detail.title,
+            language: detail.language,
+            createdAt: detail.created_at,
+            updatedAt: detail.updated_at,
+            isPersisted: true,
+            needsHydration: false,
+            messageCount: orderedMessages.length,
+            lastMessagePreview:
+              orderedMessages[orderedMessages.length - 1]?.content?.slice(0, 140) ||
+              c.lastMessagePreview,
+            messages: orderedMessages,
+          };
+        })
+      );
+    } catch (err) {
+      failedHydrationIdsRef.current.add(convId);
+      setConversationsError(
+        err?.message || "Failed to load conversation messages from database."
+      );
+    } finally {
+      hydratingIdsRef.current.delete(convId);
+      setConversationDetailLoading(hydratingIdsRef.current.size > 0);
+    }
+  }, []);
+
+  const loadPersistedConversations = useCallback(async () => {
+    setConversationsLoading(true);
+    setConversationsError(null);
+    failedHydrationIdsRef.current.clear();
+
+    try {
+      const data = await fetchConversations();
+      const serverItems = data?.conversations || [];
+
+      setConversations((prev) =>
+        mergeServerConversations(prev, serverItems, {
+          createDemoConversations,
+          dismissedDemoIds: dismissedDemoIdsRef.current,
+        })
+      );
+
+      if (serverItems.length > 0) {
+        setActiveConversationId((currId) => {
+          if (typeof currId === "string" && currId.startsWith("local-")) {
+            return currId;
+          }
+          const stillExists = serverItems.some((b) => b.id === currId);
+          return stillExists ? currId : serverItems[0].id;
+        });
+      }
+    } catch (err) {
+      setConversationsError(
+        err?.message || "Unable to load persisted conversation history from the backend."
+      );
+    } finally {
+      setConversationsLoading(false);
+    }
+  }, []);
 
   const checkBackendHealth = useCallback(async () => {
     setHealthLoading(true);
@@ -126,6 +274,9 @@ export function AppProvider({ children }) {
       setHealth(healthData);
       setAiStatus(aiData);
       setLastCheckedAt(new Date().toLocaleTimeString());
+      if (healthData?.status === "ok") {
+        await loadPersistedConversations();
+      }
     } catch (err) {
       setHealth(null);
       setAiStatus(null);
@@ -134,70 +285,49 @@ export function AppProvider({ children }) {
       setHealthLoading(false);
       setAiStatusLoading(false);
     }
-  }, []);
+  }, [loadPersistedConversations]);
 
   useEffect(() => {
     checkBackendHealth();
   }, [checkBackendHealth]);
 
-  // Persistent user profile & preferences
-  const [profile, setProfile] = useState(() =>
-    loadFromStorage(STORAGE_KEYS.profile, DEFAULT_PROFILE)
-  );
-  const [preferences, setPreferences] = useState(() =>
-    loadFromStorage(STORAGE_KEYS.preferences, DEFAULT_PREFERENCES)
-  );
-
-  // Persistent local conversations
-  const [conversations, setConversations] = useState(() =>
-    loadFromStorage(STORAGE_KEYS.conversations, createInitialDemoConversations())
-  );
-  const [activeConversationId, setActiveConversationId] = useState(() => {
-    const saved = loadFromStorage(STORAGE_KEYS.conversations, null);
-    return Array.isArray(saved) && saved.length > 0 ? saved[0].id : "demo-conv-ipm";
-  });
-
-  // Persistent local expert consultation requests (pending Phase 6 backend)
-  const [consultationRequests, setConsultationRequests] = useState(() =>
-    loadFromStorage(STORAGE_KEYS.consultations, [])
-  );
-
-  // Notification read state
-  const [readNotifications, setReadNotifications] = useState([]);
+  // Automatically hydrate selected persisted conversation when needed (with failure guard)
+  useEffect(() => {
+    const selected = conversations.find((c) => c.id === activeConversationId);
+    if (
+      selected?.isPersisted &&
+      selected.needsHydration &&
+      !hydratingIdsRef.current.has(selected.id) &&
+      !failedHydrationIdsRef.current.has(selected.id)
+    ) {
+      hydrateConversation(selected.id);
+    }
+  }, [activeConversationId, conversations, hydrateConversation]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.profile, JSON.stringify(profile));
-    } catch {
-      // Ignore storage errors
-    }
+    saveJsonToStorage(STORAGE_KEYS.profile, profile);
   }, [profile]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.preferences, JSON.stringify(preferences));
-    } catch {
-      // Ignore storage errors
-    }
+    saveJsonToStorage(STORAGE_KEYS.preferences, preferences);
   }, [preferences]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.conversations, JSON.stringify(conversations));
+      // Never persist demo samples, server-synced records, or base64/blob image previews
+      const sanitized = sanitizeConversationsForStorage(conversations);
+      if (sanitized.length === 0) {
+        localStorage.removeItem(STORAGE_KEYS.conversations);
+      } else {
+        localStorage.setItem(STORAGE_KEYS.conversations, JSON.stringify(sanitized));
+      }
     } catch {
       // Ignore storage errors
     }
   }, [conversations]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEYS.consultations,
-        JSON.stringify(consultationRequests)
-      );
-    } catch {
-      // Ignore storage errors
-    }
+    saveJsonToStorage(STORAGE_KEYS.consultations, consultationRequests);
   }, [consultationRequests]);
 
   const activeConversation = useMemo(
@@ -205,20 +335,111 @@ export function AppProvider({ children }) {
     [conversations, activeConversationId]
   );
 
-  const createNewConversation = useCallback((initialTitle = "New Pest Inquiry") => {
-    const now = new Date().toISOString();
-    const newId = `conv-${Date.now()}`;
-    const nextConv = {
-      id: newId,
-      title: initialTitle,
-      isDemo: false,
-      createdAt: now,
-      updatedAt: now,
-      messages: [],
-    };
-    setConversations((prev) => [nextConv, ...prev]);
-    setActiveConversationId(newId);
-    return newId;
+  const selectConversation = useCallback(
+    (convId) => {
+      setActiveConversationId(convId);
+      setConversationsError(null);
+      failedHydrationIdsRef.current.delete(convId);
+      const target = conversations.find((c) => c.id === convId);
+      if (target?.isPersisted && target.needsHydration) {
+        hydrateConversation(convId, { force: true });
+      }
+    },
+    [conversations, hydrateConversation]
+  );
+
+  const retryActiveConversationHydration = useCallback(() => {
+    if (!activeConversationId) return;
+    hydrateConversation(activeConversationId, { force: true });
+  }, [activeConversationId, hydrateConversation]);
+
+  const createNewConversation = useCallback(
+    (initialTitle = "New Pest Inquiry") => {
+      const now = new Date().toISOString();
+      const tempId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const nextConv = {
+        id: tempId,
+        title: initialTitle,
+        language: preferences.language,
+        isDemo: false,
+        isPersisted: false,
+        needsHydration: false,
+        messageCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        messages: [],
+      };
+      setConversations((prev) => [nextConv, ...prev]);
+      setActiveConversationId(tempId);
+
+      // Sync with backend repository asynchronously and track in-flight promise
+      const createPromise = createBackendConversation({
+        title: initialTitle,
+        language: preferences.language,
+      })
+        .then((created) => {
+          if (!created?.conversation_id) return null;
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === tempId
+                ? {
+                    ...c,
+                    id: created.conversation_id,
+                    title: created.title || c.title,
+                    language: created.language || c.language,
+                    createdAt: created.created_at || c.createdAt,
+                    updatedAt: created.updated_at || c.updatedAt,
+                    isPersisted: true,
+                  }
+                : c
+            )
+          );
+          setActiveConversationId((curr) =>
+            curr === tempId ? created.conversation_id : curr
+          );
+          return created.conversation_id;
+        })
+        .catch(() => null)
+        .finally(() => {
+          pendingCreatePromisesRef.current.delete(tempId);
+        });
+
+      pendingCreatePromisesRef.current.set(tempId, createPromise);
+      return tempId;
+    },
+    [preferences.language]
+  );
+
+  /**
+   * Wait for an in-flight POST /api/chat/new for a freshly created local draft
+   * so the very first message doesn't spawn a second duplicate conversation row.
+   */
+  const resolveBackendConversationId = useCallback(
+    async (convId) => {
+      if (!convId) return null;
+      const pending = pendingCreatePromisesRef.current.get(convId);
+      if (pending) {
+        const createdId = await pending;
+        if (createdId) return createdId;
+      }
+      const current = conversations.find((c) => c.id === convId);
+      return current?.isPersisted ? current.id : null;
+    },
+    [conversations]
+  );
+
+  const promoteConversationId = useCallback((oldId, persistedId) => {
+    if (!persistedId || oldId === persistedId) return;
+    setConversations((prev) => {
+      const alreadyHasPersisted = prev.some((c) => c.id === persistedId);
+      if (alreadyHasPersisted) {
+        return prev.filter((c) => c.id !== oldId);
+      }
+      return prev.map((c) =>
+        c.id === oldId ? { ...c, id: persistedId, isPersisted: true } : c
+      );
+    });
+    setActiveConversationId((curr) => (curr === oldId ? persistedId : curr));
   }, []);
 
   const addMessagesToConversation = useCallback((convId, newMessages, maybeTitle) => {
@@ -228,54 +449,133 @@ export function AppProvider({ children }) {
         if (conv.id !== convId) return conv;
         const shouldUpdateTitle =
           conv.messages.length === 0 && maybeTitle && conv.title === "New Pest Inquiry";
+        const updatedMessages = appendUniqueMessages(conv.messages, newMessages);
         return {
           ...conv,
           title: shouldUpdateTitle ? maybeTitle : conv.title,
           updatedAt: now,
-          messages: [...conv.messages, ...newMessages],
+          messageCount: updatedMessages.length,
+          lastMessagePreview:
+            updatedMessages[updatedMessages.length - 1]?.content?.slice(0, 140) ||
+            conv.lastMessagePreview,
+          messages: updatedMessages,
         };
       })
     );
   }, []);
 
-  const clearConversation = useCallback((convId) => {
-    const now = new Date().toISOString();
+  const removeLastMessageFromConversation = useCallback((convId, messageId) => {
     setConversations((prev) =>
-      prev.map((conv) =>
-        conv.id === convId ? { ...conv, updatedAt: now, messages: [] } : conv
-      )
+      prev.map((conv) => {
+        if (conv.id !== convId) return conv;
+        const filtered = conv.messages.filter((m) => m.id !== messageId);
+        return {
+          ...conv,
+          messageCount: filtered.length,
+          messages: filtered,
+        };
+      })
     );
-    clearBackendConversation(convId).catch(() => {});
   }, []);
 
   const deleteConversation = useCallback(
-    (convId) => {
-      setConversations((prev) => {
-        const filtered = prev.filter((c) => c.id !== convId);
-        if (activeConversationId === convId) {
-          setActiveConversationId(filtered[0]?.id || null);
+    async (convId) => {
+      if (!convId || deletingConversationId === convId) return false;
+      const target = conversations.find((c) => c.id === convId);
+      setConversationsError(null);
+      setDeletingConversationId(convId);
+
+      try {
+        const pendingCreate = pendingCreatePromisesRef.current.get(convId);
+        let backendId = target?.isPersisted ? convId : null;
+        if (!backendId && pendingCreate) {
+          backendId = await pendingCreate;
         }
-        return filtered;
-      });
-      clearBackendConversation(convId).catch(() => {});
+
+        if (backendId) {
+          try {
+            await clearBackendConversation(backendId);
+          } catch (err) {
+            if (err?.status !== 404) {
+              setConversationsError(
+                err?.message || "Failed to delete conversation from database."
+              );
+              return false;
+            }
+          }
+        }
+
+        if (target?.isDemo) {
+          dismissedDemoIdsRef.current.add(convId);
+        }
+        revokeConversationBlobPreviews(target);
+
+        setConversations((prev) => {
+          const filtered = prev.filter((c) => c.id !== convId && c.id !== backendId);
+          setActiveConversationId((currActive) =>
+            currActive === convId || currActive === backendId
+              ? filtered[0]?.id || null
+              : currActive
+          );
+          return filtered;
+        });
+        return true;
+      } finally {
+        setDeletingConversationId((curr) => (curr === convId ? null : curr));
+      }
     },
-    [activeConversationId]
+    [conversations, deletingConversationId]
   );
 
-  const navigateTo = useCallback((page, options = {}) => {
-    if (options.pestId !== undefined) setSelectedPestId(options.pestId);
-    if (options.cropId !== undefined) setSelectedCropId(options.cropId);
-    if (options.conversationId !== undefined) setActiveConversationId(options.conversationId);
-    if (options.prompt !== undefined) setPrefilledPrompt(options.prompt);
-    setActivePage(page);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+  const clearConversation = useCallback(
+    async (convId) => {
+      const target = conversations.find((c) => c.id === convId);
+      if (target?.isPersisted) {
+        const ok = await deleteConversation(convId);
+        if (ok) {
+          createNewConversation("New Pest Inquiry");
+        }
+        return;
+      }
+
+      revokeConversationBlobPreviews(target);
+      const now = new Date().toISOString();
+      setConversations((prev) =>
+        prev.map((conv) =>
+          conv.id === convId
+            ? {
+                ...conv,
+                updatedAt: now,
+                messageCount: 0,
+                lastMessagePreview: null,
+                messages: [],
+              }
+            : conv
+        )
+      );
+    },
+    [conversations, deleteConversation, createNewConversation]
+  );
+
+  const navigateTo = useCallback(
+    (page, options = {}) => {
+      if (options.pestId !== undefined) setSelectedPestId(options.pestId);
+      if (options.cropId !== undefined) setSelectedCropId(options.cropId);
+      if (options.conversationId !== undefined) {
+        selectConversation(options.conversationId);
+      }
+      if (options.prompt !== undefined) setPrefilledPrompt(options.prompt);
+      setActivePage(page);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    },
+    [selectConversation]
+  );
 
   const submitConsultationRequest = useCallback((requestData) => {
     const entry = {
       id: `consult-${Date.now()}`,
       ...requestData,
-      status: "Saved Locally (Pending Phase 6 Backend)",
+      status: "Saved Locally (Pending Directory Backend)",
       createdAt: new Date().toISOString(),
     };
     setConsultationRequests((prev) => [entry, ...prev]);
@@ -343,10 +643,20 @@ export function AppProvider({ children }) {
       setPreferences,
       conversations,
       activeConversationId,
-      setActiveConversationId,
+      setActiveConversationId: selectConversation,
       activeConversation,
+      conversationsLoading,
+      conversationDetailLoading,
+      deletingConversationId,
+      conversationsError,
+      setConversationsError,
+      loadPersistedConversations,
+      retryActiveConversationHydration,
       createNewConversation,
+      resolveBackendConversationId,
+      promoteConversationId,
       addMessagesToConversation,
+      removeLastMessageFromConversation,
       clearConversation,
       deleteConversation,
       consultationRequests,
@@ -372,9 +682,19 @@ export function AppProvider({ children }) {
       preferences,
       conversations,
       activeConversationId,
+      selectConversation,
       activeConversation,
+      conversationsLoading,
+      conversationDetailLoading,
+      deletingConversationId,
+      conversationsError,
+      loadPersistedConversations,
+      retryActiveConversationHydration,
       createNewConversation,
+      resolveBackendConversationId,
+      promoteConversationId,
       addMessagesToConversation,
+      removeLastMessageFromConversation,
       clearConversation,
       deleteConversation,
       consultationRequests,

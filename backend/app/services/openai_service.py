@@ -247,6 +247,7 @@ class OpenAIAgriculturalService:
         return {
             "reply": reply_text,
             "model": getattr(response, "model", None) or cfg.openai_model,
+            "provider": "openai",
         }
 
     async def analyze_image(
@@ -284,6 +285,11 @@ class OpenAIAgriculturalService:
             )
             analysis = getattr(response, "output_parsed", None)
         except Exception as exc:
+            logger.warning(
+                "OpenAI image analysis failed for conversation=%s error=%s",
+                conversation_id,
+                type(exc).__name__,
+            )
             raise AppError(
                 message="OpenAI image analysis failed. Please check your OpenAI configuration.",
                 status_code=502,

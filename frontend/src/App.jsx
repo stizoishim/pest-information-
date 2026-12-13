@@ -1,21 +1,50 @@
+import { Suspense, lazy } from "react";
 import { ThemeProvider } from "./context/ThemeContext";
 import { AppProvider, useApp } from "./context/AppContext";
 import { AppLayout } from "./components/AppLayout";
-import { LandingPage } from "./pages/LandingPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { AIAssistantPage } from "./pages/AIAssistantPage";
-import { PestLibraryPage } from "./pages/PestLibraryPage";
-import { CropInformationPage } from "./pages/CropInformationPage";
-import { ExpertAssistancePage } from "./pages/ExpertAssistancePage";
-import { ChatHistoryPage } from "./pages/ChatHistoryPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { AboutPage } from "./pages/AboutPage";
+import { PageLoadingFallback } from "./components/PageLoadingFallback";
+
+const LandingPage = lazy(() =>
+  import("./pages/LandingPage").then((m) => ({ default: m.LandingPage }))
+);
+const DashboardPage = lazy(() =>
+  import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
+);
+const AIAssistantPage = lazy(() =>
+  import("./pages/AIAssistantPage").then((m) => ({ default: m.AIAssistantPage }))
+);
+const PestLibraryPage = lazy(() =>
+  import("./pages/PestLibraryPage").then((m) => ({ default: m.PestLibraryPage }))
+);
+const CropInformationPage = lazy(() =>
+  import("./pages/CropInformationPage").then((m) => ({
+    default: m.CropInformationPage,
+  }))
+);
+const ExpertAssistancePage = lazy(() =>
+  import("./pages/ExpertAssistancePage").then((m) => ({
+    default: m.ExpertAssistancePage,
+  }))
+);
+const ChatHistoryPage = lazy(() =>
+  import("./pages/ChatHistoryPage").then((m) => ({ default: m.ChatHistoryPage }))
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
+const AboutPage = lazy(() =>
+  import("./pages/AboutPage").then((m) => ({ default: m.AboutPage }))
+);
 
 function PageRouter() {
   const { activePage } = useApp();
 
   if (activePage === "landing") {
-    return <LandingPage />;
+    return (
+      <Suspense fallback={<PageLoadingFallback fullScreen />}>
+        <LandingPage />
+      </Suspense>
+    );
   }
 
   const renderPage = () => {
@@ -41,7 +70,11 @@ function PageRouter() {
     }
   };
 
-  return <AppLayout>{renderPage()}</AppLayout>;
+  return (
+    <AppLayout>
+      <Suspense fallback={<PageLoadingFallback />}>{renderPage()}</Suspense>
+    </AppLayout>
+  );
 }
 
 export default function App() {

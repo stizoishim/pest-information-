@@ -1,25 +1,33 @@
 from datetime import datetime, timezone
 import json
 from typing import Dict, List, Optional
+import uuid
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 
+from app.core.client_auth import get_authenticated_client_id, issue_client_token
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
-from app.core.rate_limiter import chat_rate_limiter
+from app.core.rate_limiter import chat_rate_limiter, resolve_client_ip
 from app.schemas.chat import (
     AIStatusResponse,
     ChatRequest,
     ChatResponse,
+    ClientTokenResponse,
+    ConversationDetailResponse,
+    ConversationListResponse,
     DeleteConversationResponse,
     HistoryMessage,
     ImageAnalysisResponse,
+    NewConversationRequest,
     NewConversationResponse,
-    SAFE_CONV_ID_PATTERN,
 )
 from app.services.ai_router import ai_router
-from app.services.session_store import session_store
-from app.utils.image_validator import validate_uploaded_image
+from app.services.conversation_repository import (
+    ConversationRepository,
+    get_conversation_repository,
+)
+from app.utils.image_validator import read_and_validate_upload
 
 router = APIRouter(tags=["AI Chat"])
 
@@ -28,16 +36,10 @@ ADVISORY_DISCLAIMER = (
 )
 
 
-def _merge_conversation_history(
-    conversation_id: str,
-    request_history: List[Dict[str, str]],
-    max_messages: int,
-) -> List[Dict[str, str]]:
-    """Use server session history when present, falling back to sanitized client history."""
-    stored = session_store.get_messages(conversation_id)
-    if stored:
-        return stored[-max_messages:]
-    return request_history[-max_messages:]
+def _get_repository(
+    settings: Settings = Depends(get_settings),
+) -> ConversationRepository:
+    return get_conversation_repository(settings)
 
 
 @router.get("/ai/status", response_model=AIStatusResponse, summary="Check AI readiness")
@@ -46,32 +48,100 @@ async def get_ai_status(settings: Settings = Depends(get_settings)) -> AIStatusR
     return ai_router.get_status(settings)
 
 
-@router.post("/chat/new", response_model=NewConversationResponse, summary="Create new chat session")
-async def create_new_chat_session() -> NewConversationResponse:
-    """Create a fresh isolated conversation session on the backend."""
-    session = session_store.create_session()
+@router.post(
+    "/client/token",
+    response_model=ClientTokenResponse,
+    summary="Issue signed anonymous client token",
+)
+async def create_client_token(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> ClientTokenResponse:
+    """Issue a signed, tamper-resistant anonymous ownership token for this browser client."""
+    client_ip = resolve_client_ip(request, settings)
+    chat_rate_limiter.check_rate_limit(
+        key=f"token:{client_ip}",
+        max_requests=30,
+        window_seconds=60,
+        max_tracked_keys=settings.rate_limit_max_tracked_keys,
+    )
+    token, expires_in = issue_client_token(settings)
+    return ClientTokenResponse(token=token, expires_in=expires_in)
+
+
+@router.get(
+    "/conversations",
+    response_model=ConversationListResponse,
+    summary="List client conversations",
+)
+async def list_client_conversations(
+    client_id: str = Depends(get_authenticated_client_id),
+    repo: ConversationRepository = Depends(_get_repository),
+) -> ConversationListResponse:
+    """Return persisted conversations belonging exclusively to the authenticated anonymous client."""
+    items = await repo.list_conversations(client_id)
+    return ConversationListResponse(conversations=items)
+
+
+@router.get(
+    "/conversations/{conversation_id}",
+    response_model=ConversationDetailResponse,
+    summary="Get conversation detail and messages",
+)
+async def get_client_conversation(
+    conversation_id: str,
+    client_id: str = Depends(get_authenticated_client_id),
+    repo: ConversationRepository = Depends(_get_repository),
+) -> ConversationDetailResponse:
+    """Return a single conversation and all its messages if owned by the caller."""
+    detail = await repo.get_conversation(conversation_id, client_id)
+    return ConversationDetailResponse(**detail)
+
+
+@router.post(
+    "/chat/new",
+    response_model=NewConversationResponse,
+    summary="Create new chat session",
+)
+async def create_new_chat_session(
+    payload: Optional[NewConversationRequest] = Body(default=None),
+    client_id: str = Depends(get_authenticated_client_id),
+    repo: ConversationRepository = Depends(_get_repository),
+) -> NewConversationResponse:
+    """Create a fresh persistent conversation owned by the authenticated anonymous client."""
+    title = (payload.title if payload else None) or "New Pest Inquiry"
+    language = (payload.language if payload else None) or "English (India)"
+    created = await repo.create_conversation(
+        client_id=client_id,
+        title=title,
+        language=language,
+    )
     return NewConversationResponse(
-        conversation_id=session["conversation_id"],
-        created_at=session["created_at"],
+        conversation_id=created["id"],
+        title=created["title"],
+        language=created["language"],
+        created_at=created["created_at"],
+        updated_at=created["updated_at"],
     )
 
 
 @router.delete(
     "/chat/{conversation_id}",
     response_model=DeleteConversationResponse,
-    summary="Clear conversation session",
+    summary="Delete conversation session",
 )
-async def clear_chat_session(conversation_id: str) -> DeleteConversationResponse:
-    """Clear stored server-side history for a conversation session."""
-    cleared = session_store.clear_session(conversation_id)
+async def clear_chat_session(
+    conversation_id: str,
+    client_id: str = Depends(get_authenticated_client_id),
+    repo: ConversationRepository = Depends(_get_repository),
+) -> DeleteConversationResponse:
+    """Delete an owned conversation and its messages."""
+    deleted = await repo.delete_conversation(conversation_id, client_id)
     return DeleteConversationResponse(
         conversation_id=conversation_id,
-        cleared=cleared,
-        message=(
-            "Conversation session cleared."
-            if cleared
-            else "No active server-side history found for this conversation."
-        ),
+        deleted=deleted,
+        cleared=deleted,
+        message="Conversation deleted.",
     )
 
 
@@ -79,14 +149,23 @@ async def clear_chat_session(conversation_id: str) -> DeleteConversationResponse
 async def chat_with_assistant(
     payload: ChatRequest,
     request: Request,
+    client_id: str = Depends(get_authenticated_client_id),
     settings: Settings = Depends(get_settings),
+    repo: ConversationRepository = Depends(_get_repository),
 ) -> ChatResponse:
-    """Validate chat input, maintain multi-turn context, and generate an AI response."""
-    client_host = request.client.host if request.client else "unknown"
+    """Validate chat input, enforce ownership, persist messages, and generate an AI response."""
+    client_ip = resolve_client_ip(request, settings)
     chat_rate_limiter.check_rate_limit(
-        key=f"chat:{client_host}",
+        key=f"chat:client:{client_id}",
         max_requests=settings.chat_rate_limit_max_requests,
         window_seconds=settings.chat_rate_limit_window_seconds,
+        max_tracked_keys=settings.rate_limit_max_tracked_keys,
+    )
+    chat_rate_limiter.check_rate_limit(
+        key=f"chat:ip:{client_ip}",
+        max_requests=max(settings.chat_rate_limit_max_requests * 3, 30),
+        window_seconds=settings.chat_rate_limit_window_seconds,
+        max_tracked_keys=settings.rate_limit_max_tracked_keys,
     )
 
     if len(payload.message) > settings.chat_max_message_chars:
@@ -97,20 +176,22 @@ async def chat_with_assistant(
         )
 
     session_id = payload.conversation_id
-    if not session_id:
-        created = session_store.create_session()
-        session_id = created["conversation_id"]
+    if session_id:
+        effective_history = await repo.get_ai_history(
+            conversation_id=session_id,
+            client_id=client_id,
+            max_messages=settings.chat_history_max_messages,
+        )
     else:
-        session_store.create_session(conversation_id=session_id)
-
-    client_history = [
-        {"role": item.role, "content": item.content} for item in payload.history
-    ]
-    effective_history = _merge_conversation_history(
-        conversation_id=session_id,
-        request_history=client_history,
-        max_messages=settings.chat_history_max_messages,
-    )
+        created = await repo.create_conversation(
+            client_id=client_id,
+            title=payload.message[:42],
+            language=payload.language or "English (India)",
+        )
+        session_id = created["id"]
+        effective_history = [
+            {"role": item.role, "content": item.content} for item in payload.history
+        ][-settings.chat_history_max_messages :]
 
     ai_result = await ai_router.generate_reply(
         user_message=payload.message,
@@ -121,18 +202,22 @@ async def chat_with_assistant(
         settings=settings,
     )
 
-    history_length = session_store.sync_and_append(
+    history_length = await repo.append_exchange(
         conversation_id=session_id,
-        incoming_history=effective_history,
+        client_id=client_id,
         user_message=payload.message,
         assistant_reply=ai_result["reply"],
-        max_messages=settings.chat_history_max_messages,
+        model=ai_result["model"],
+        provider=ai_result.get("provider", settings.ai_provider),
+        title_if_default=payload.message[:42],
+        language=payload.language,
     )
 
     return ChatResponse(
         conversation_id=session_id,
         reply=ai_result["reply"],
         model=ai_result["model"],
+        provider=ai_result.get("provider", settings.ai_provider),
         created_at=datetime.now(timezone.utc),
         history_length=history_length,
         disclaimer=ADVISORY_DISCLAIMER,
@@ -150,15 +235,24 @@ async def analyze_crop_image(
     question: str = Form("Please analyze this crop image for possible pests, symptoms, or damage."),
     conversation_id: Optional[str] = Form(None),
     history: str = Form("[]"),
-    language: Optional[str] = Form("English"),
+    language: Optional[str] = Form("English (India)"),
+    client_id: str = Depends(get_authenticated_client_id),
     settings: Settings = Depends(get_settings),
+    repo: ConversationRepository = Depends(_get_repository),
 ) -> ImageAnalysisResponse:
-    """Validate an uploaded crop image in memory and return structured AI educational analysis."""
-    client_host = request.client.host if request.client else "unknown"
+    """Validate an uploaded crop image in memory, run AI analysis, and persist metadata only."""
+    client_ip = resolve_client_ip(request, settings)
     chat_rate_limiter.check_rate_limit(
-        key=f"chat:{client_host}",
+        key=f"chat:client:{client_id}",
         max_requests=settings.chat_rate_limit_max_requests,
         window_seconds=settings.chat_rate_limit_window_seconds,
+        max_tracked_keys=settings.rate_limit_max_tracked_keys,
+    )
+    chat_rate_limiter.check_rate_limit(
+        key=f"chat:ip:{client_ip}",
+        max_requests=max(settings.chat_rate_limit_max_requests * 3, 30),
+        window_seconds=settings.chat_rate_limit_window_seconds,
+        max_tracked_keys=settings.rate_limit_max_tracked_keys,
     )
 
     cleaned_question = (question or "").strip() or (
@@ -170,18 +264,6 @@ async def analyze_crop_image(
             status_code=422,
             code="message_too_long",
         )
-
-    session_id = (conversation_id or "").strip() or None
-    if session_id:
-        if not SAFE_CONV_ID_PATTERN.match(session_id):
-            raise AppError(
-                message="conversation_id may only contain letters, numbers, hyphens, and underscores.",
-                status_code=422,
-                code="invalid_conversation_id",
-            )
-        session_store.create_session(conversation_id=session_id)
-    else:
-        session_id = session_store.create_session()["conversation_id"]
 
     # Validate optional JSON history
     parsed_history: List[Dict[str, str]] = []
@@ -200,22 +282,37 @@ async def analyze_crop_image(
                 code="invalid_history",
             ) from exc
 
-    # Read bytes strictly in memory and validate format, size, and integrity
-    raw_bytes = await image.read()
-    await image.close()
-
-    mime_type = validate_uploaded_image(
-        raw_bytes=raw_bytes,
-        filename=image.filename,
-        content_type=image.content_type,
+    # Stream-read bytes with hard ceiling, validate format/content, and always close upload
+    raw_bytes, mime_type = await read_and_validate_upload(
+        image=image,
         max_bytes=settings.image_max_bytes,
+        content_length_header=request.headers.get("content-length"),
     )
 
-    effective_history = _merge_conversation_history(
-        conversation_id=session_id,
-        request_history=parsed_history,
-        max_messages=settings.chat_history_max_messages,
-    )
+    safe_filename = (image.filename or "crop-image").replace("\n", " ").strip()[:80]
+    session_id = (conversation_id or "").strip() or None
+    if session_id:
+        try:
+            session_id = str(uuid.UUID(session_id))
+        except Exception as exc:
+            raise AppError(
+                message="conversation_id must be a valid UUID.",
+                status_code=422,
+                code="invalid_conversation_id",
+            ) from exc
+        effective_history = await repo.get_ai_history(
+            conversation_id=session_id,
+            client_id=client_id,
+            max_messages=settings.chat_history_max_messages,
+        )
+    else:
+        created = await repo.create_conversation(
+            client_id=client_id,
+            title=f"Image: {safe_filename[:32]}",
+            language=language or "English (India)",
+        )
+        session_id = created["id"]
+        effective_history = parsed_history[-settings.chat_history_max_messages :]
 
     result = await ai_router.analyze_image(
         image_bytes=raw_bytes,
@@ -227,13 +324,17 @@ async def analyze_crop_image(
         settings=settings,
     )
 
-    safe_filename = (image.filename or "crop-image").replace("\n", " ").strip()[:80]
-    history_length = session_store.sync_and_append(
+    history_length = await repo.append_exchange(
         conversation_id=session_id,
-        incoming_history=effective_history,
+        client_id=client_id,
         user_message=f"[Uploaded crop image: {safe_filename}] {cleaned_question}",
         assistant_reply=result["reply"],
-        max_messages=settings.chat_history_max_messages,
+        model=result["model"],
+        provider=result["provider"],
+        title_if_default=f"Image: {safe_filename[:32]}",
+        structured_analysis=result["analysis"].model_dump(),
+        image_filename=safe_filename,
+        language=language,
     )
 
     return ImageAnalysisResponse(

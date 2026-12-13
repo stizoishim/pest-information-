@@ -1,6 +1,7 @@
 from datetime import datetime
 import re
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
+import uuid
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -28,7 +29,7 @@ class ChatRequest(BaseModel):
     conversation_id: Optional[str] = Field(default=None, max_length=100)
     message: str = Field(..., min_length=1, max_length=2000)
     history: List[HistoryMessage] = Field(default_factory=list, max_length=20)
-    language: Optional[str] = Field(default="English", max_length=40)
+    language: Optional[str] = Field(default="English (India)", max_length=40)
     image_data_url: Optional[str] = Field(default=None, max_length=7_500_000)
 
     @field_validator("conversation_id")
@@ -37,11 +38,12 @@ class ChatRequest(BaseModel):
         if value is None or not value.strip():
             return None
         cleaned = value.strip()
-        if not SAFE_CONV_ID_PATTERN.match(cleaned):
+        try:
+            return str(uuid.UUID(cleaned))
+        except Exception as exc:
             raise ValueError(
-                "conversation_id may only contain letters, numbers, hyphens, and underscores."
-            )
-        return cleaned
+                "conversation_id must be a valid UUID."
+            ) from exc
 
     @field_validator("message")
     @classmethod
@@ -73,6 +75,7 @@ class ChatResponse(BaseModel):
     conversation_id: str
     reply: str
     model: str
+    provider: str = "gemini"
     created_at: datetime
     history_length: int
     disclaimer: str
@@ -118,16 +121,78 @@ class AIStatusResponse(BaseModel):
     message: str
 
 
+class ClientTokenResponse(BaseModel):
+    """Signed opaque anonymous client token response."""
+
+    token: str
+    token_type: Literal["Bearer"] = "Bearer"
+    expires_in: int
+
+
+class NewConversationRequest(BaseModel):
+    """Optional metadata when creating a new conversation."""
+
+    title: Optional[str] = Field(default="New Pest Inquiry", max_length=120)
+    language: Optional[str] = Field(default="English (India)", max_length=40)
+
+
 class NewConversationResponse(BaseModel):
     """Response returned when initializing a new chat session."""
 
     conversation_id: str
+    title: str
+    language: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationSummary(BaseModel):
+    """Summary metadata for a persisted conversation."""
+
+    id: str
+    title: str
+    language: str
+    created_at: datetime
+    updated_at: datetime
+    message_count: int
+    last_message_preview: Optional[str] = None
+
+
+class ConversationListResponse(BaseModel):
+    """List of conversations belonging to the authenticated anonymous client."""
+
+    conversations: List[ConversationSummary]
+
+
+class MessageRecord(BaseModel):
+    """Single persisted message inside a conversation."""
+
+    id: str
+    conversation_id: str
+    role: Literal["user", "assistant"]
+    content: str
+    model: Optional[str] = None
+    provider: Optional[str] = None
+    structured_analysis: Optional[Any] = None
+    image_filename: Optional[str] = None
     created_at: datetime
 
 
+class ConversationDetailResponse(BaseModel):
+    """Full conversation metadata and ordered messages."""
+
+    id: str
+    title: str
+    language: str
+    created_at: datetime
+    updated_at: datetime
+    messages: List[MessageRecord]
+
+
 class DeleteConversationResponse(BaseModel):
-    """Response returned when clearing a conversation session."""
+    """Response returned when deleting a conversation."""
 
     conversation_id: str
+    deleted: bool
     cleared: bool
     message: str

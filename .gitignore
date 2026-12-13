@@ -8,6 +8,10 @@ venv/
 .env.*
 !.env.example
 .env.local
+.env.*.local
+*.pem
+*.key
+*.secret
 
 # Node / Frontend
 node_modules/

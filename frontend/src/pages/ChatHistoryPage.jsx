@@ -1,19 +1,28 @@
 import { useMemo, useState } from "react";
 import {
   Clock,
+  Database,
+  Loader2,
   MessageSquare,
   MessageSquarePlus,
+  RefreshCw,
   Search,
   Trash2,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { ErrorBanner } from "../components/ErrorBanner";
 
 export function ChatHistoryPage() {
   const {
     conversations,
+    conversationsLoading,
+    deletingConversationId,
+    conversationsError,
+    loadPersistedConversations,
     createNewConversation,
     deleteConversation,
     navigateTo,
+    health,
   } = useApp();
 
   const [query, setQuery] = useState("");
@@ -24,6 +33,7 @@ export function ChatHistoryPage() {
     return conversations.filter(
       (conv) =>
         conv.title.toLowerCase().includes(q) ||
+        (conv.lastMessagePreview || "").toLowerCase().includes(q) ||
         conv.messages.some((m) => m.content.toLowerCase().includes(q))
     );
   }, [conversations, query]);
@@ -32,6 +42,9 @@ export function ChatHistoryPage() {
     createNewConversation("New Pest Inquiry");
     navigateTo("assistant");
   };
+
+  const hasPersistedOrDraft = conversations.some((c) => !c.isDemo);
+  const showInitialLoading = conversationsLoading && !hasPersistedOrDraft;
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -48,36 +61,119 @@ export function ChatHistoryPage() {
           />
         </div>
 
-        <button
-          type="button"
-          onClick={handleCreateNew}
-          className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 cursor-pointer"
-        >
-          <MessageSquarePlus className="h-4 w-4" />
-          New Conversation
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={loadPersistedConversations}
+            disabled={conversationsLoading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-900/15 px-3.5 py-2.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-50 disabled:opacity-60 dark:border-emerald-500/20 dark:text-emerald-200 dark:hover:bg-emerald-900/40 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${conversationsLoading ? "animate-spin" : ""}`} />
+            {conversationsLoading ? "Syncing..." : "Refresh"}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCreateNew}
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 cursor-pointer"
+          >
+            <MessageSquarePlus className="h-4 w-4" />
+            New Conversation
+          </button>
+        </div>
       </div>
 
-      {/* Info Banner */}
-      <p className="text-xs text-emerald-900/65 dark:text-emerald-200/65 px-1">
-        Conversations are stored locally in your browser until persistent database history is
-        connected in a later phase.
-      </p>
+      {conversationsError && (
+        <ErrorBanner
+          title="Database History Sync Error"
+          message={conversationsError}
+          onRetry={loadPersistedConversations}
+        />
+      )}
 
-      {/* Conversation List */}
-      {filteredConversations.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-emerald-900/20 bg-white p-10 text-center dark:border-emerald-500/25 dark:bg-[#101c16]">
+      {/* Storage Status Banner */}
+      <div className="flex items-center justify-between gap-2 text-xs text-emerald-900/70 dark:text-emerald-200/70 px-1">
+        <div className="flex items-center gap-2">
+          <Database className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span>
+            {health?.supabase?.client_initialized
+              ? "Connected to Supabase persistent conversation history (signed anonymous ownership). Uploaded image files are not stored."
+              : "Showing local session & sample conversations. Configure Supabase database tables for persistent cloud history."}
+          </span>
+        </div>
+        {conversationsLoading && hasPersistedOrDraft && (
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            Syncing...
+          </span>
+        )}
+      </div>
+
+      {/* Conversation List / Loading / Empty States */}
+      {showInitialLoading ? (
+        <div
+          className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-emerald-900/10 bg-white p-10 text-center shadow-sm dark:border-emerald-500/15 dark:bg-[#101c16]"
+          role="status"
+          aria-live="polite"
+        >
+          <Loader2 className="h-6 w-6 animate-spin text-emerald-600 dark:text-emerald-400" />
           <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-50">
-            No conversations match your search
+            Loading persisted conversation history...
           </p>
-          <p className="mt-1 text-xs text-emerald-900/65 dark:text-emerald-200/65">
-            Start a new conversation or clear your search filter.
+          <p className="text-xs text-emerald-900/65 dark:text-emerald-200/65">
+            Synchronizing your saved chats from the backend database.
           </p>
+        </div>
+      ) : filteredConversations.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-emerald-900/20 bg-white p-10 text-center dark:border-emerald-500/25 dark:bg-[#101c16]">
+          {query.trim() ? (
+            <>
+              <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-50">
+                No conversations match your search
+              </p>
+              <p className="mt-1 text-xs text-emerald-900/65 dark:text-emerald-200/65">
+                Start a new conversation or clear your search filter.
+              </p>
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                className="mt-4 rounded-xl border border-emerald-900/15 px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-50 dark:border-emerald-500/20 dark:text-emerald-200 dark:hover:bg-emerald-900/40 cursor-pointer"
+              >
+                Clear Search
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-50">
+                No saved conversations yet
+              </p>
+              <p className="mt-1 text-xs text-emerald-900/65 dark:text-emerald-200/65">
+                Start a new pest inquiry with the AI Assistant to build your persistent chat
+                history.
+              </p>
+              <button
+                type="button"
+                onClick={handleCreateNew}
+                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600 cursor-pointer"
+              >
+                <MessageSquarePlus className="h-4 w-4" />
+                Start New Chat
+              </button>
+            </>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
           {filteredConversations.map((conv) => {
             const lastMsg = conv.messages[conv.messages.length - 1];
+            const previewText =
+              lastMsg?.content ||
+              conv.lastMessagePreview ||
+              "Empty conversation — ready for your first question.";
+            const msgCount =
+              conv.messages.length > 0 ? conv.messages.length : conv.messageCount || 0;
+            const isDeleting = deletingConversationId === conv.id;
+
             return (
               <div
                 key={conv.id}
@@ -93,15 +189,17 @@ export function ChatHistoryPage() {
                       className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                         conv.isDemo
                           ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                          : "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                          : conv.isPersisted
+                          ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                          : "bg-stone-500/15 text-stone-700 dark:text-stone-300"
                       }`}
                     >
-                      {conv.isDemo ? "Sample Demo" : "Local Session"}
+                      {conv.isDemo ? "Sample Demo" : conv.isPersisted ? "Saved" : "Draft"}
                     </span>
                   </div>
 
                   <p className="line-clamp-1 text-xs text-emerald-900/70 dark:text-emerald-200/70">
-                    {lastMsg ? lastMsg.content : "Empty conversation — ready for your first question."}
+                    {previewText}
                   </p>
 
                   <div className="flex items-center gap-3 text-[11px] text-emerald-900/55 dark:text-emerald-200/55">
@@ -110,25 +208,31 @@ export function ChatHistoryPage() {
                       {new Date(conv.updatedAt).toLocaleString()}
                     </span>
                     <span>•</span>
-                    <span>{conv.messages.length} messages</span>
+                    <span>{msgCount} messages</span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
+                    disabled={isDeleting}
                     onClick={() => navigateTo("assistant", { conversationId: conv.id })}
-                    className="rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 dark:bg-emerald-600 cursor-pointer"
+                    className="rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600 cursor-pointer"
                   >
                     Open Chat
                   </button>
                   <button
                     type="button"
+                    disabled={isDeleting}
                     onClick={() => deleteConversation(conv.id)}
                     aria-label={`Delete ${conv.title}`}
-                    className="rounded-xl border border-rose-500/20 p-2 text-rose-700 transition hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
+                    className="rounded-xl border border-rose-500/20 p-2 text-rose-700 transition hover:bg-rose-50 disabled:opacity-60 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    {isDeleting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-4 w-4" />
+                    )}
                   </button>
                 </div>
               </div>
