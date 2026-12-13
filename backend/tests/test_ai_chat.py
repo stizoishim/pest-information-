@@ -1,4 +1,6 @@
 import asyncio
+import json
+import struct
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,9 +13,19 @@ from openai import APITimeoutError, AuthenticationError, RateLimitError
 from app.core.config import Settings
 from app.core.rate_limiter import chat_rate_limiter
 from app.main import app
+from app.schemas.chat import StructuredImageAnalysis
 from app.services.gemini_service import GeminiAgriculturalService
 from app.services.openai_service import OpenAIAgriculturalService
 from app.services.session_store import session_store
+
+
+def _make_minimal_png(width: int = 16, height: int = 16) -> bytes:
+    """Create a minimal valid PNG header+IHDR+IEND byte payload for validation tests."""
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr_data = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    ihdr = struct.pack(">I", len(ihdr_data)) + b"IHDR" + ihdr_data + b"\x00\x00\x00\x00"
+    iend = struct.pack(">I", 0) + b"IEND" + b"\xaeB`\x82"
+    return sig + ihdr + iend
 
 
 class TestAIChatBackend(unittest.TestCase):
@@ -313,6 +325,118 @@ class TestAIChatBackend(unittest.TestCase):
             self.assertEqual(r1.status_code, 503)
             self.assertEqual(r2.status_code, 503)
             self.assertEqual(r3.status_code, 429)
+        finally:
+            app.dependency_overrides.clear()
+
+    def test_analyze_image_validation_errors(self) -> None:
+        configured = Settings(
+            ai_provider="gemini",
+            gemini_api_key="AIza-test-key",
+            gemini_model="gemini-3.5-flash-lite",
+            image_max_bytes=1024,
+            _env_file=None,
+        )
+        from app.core.config import get_settings
+
+        app.dependency_overrides[get_settings] = lambda: configured
+        try:
+            # Unsupported file type
+            r_unsupported = self.client.post(
+                "/api/analyze-image",
+                files={"image": ("notes.txt", b"hello world", "text/plain")},
+                data={"question": "Check this"},
+            )
+            self.assertEqual(r_unsupported.status_code, 415)
+            self.assertEqual(r_unsupported.json()["error"]["code"], "unsupported_image_format")
+
+            # Corrupted/spoofed JPEG bytes
+            r_corrupt = self.client.post(
+                "/api/analyze-image",
+                files={"image": ("fake.jpg", b"not actually a jpeg image", "image/jpeg")},
+                data={"question": "Check this"},
+            )
+            self.assertEqual(r_corrupt.status_code, 400)
+            self.assertEqual(r_corrupt.json()["error"]["code"], "corrupted_image")
+
+            # Oversized image (> 1024 bytes)
+            big_png = _make_minimal_png() + (b"\x00" * 2048)
+            r_large = self.client.post(
+                "/api/analyze-image",
+                files={"image": ("big.png", big_png, "image/png")},
+                data={"question": "Check this"},
+            )
+            self.assertEqual(r_large.status_code, 413)
+            self.assertEqual(r_large.json()["error"]["code"], "image_too_large")
+        finally:
+            app.dependency_overrides.clear()
+
+    def test_analyze_image_structured_result_and_followup_memory(self) -> None:
+        configured = Settings(
+            ai_provider="gemini",
+            gemini_api_key="AIza-test-key",
+            gemini_model="gemini-3.5-flash-lite",
+            _env_file=None,
+        )
+        sample_analysis = StructuredImageAnalysis(
+            is_crop_or_plant_image=True,
+            image_quality="clear",
+            image_observations=["Small green clustered insects on leaf underside"],
+            affected_crop="Chilli",
+            visible_symptoms=["Leaf curling", "Sticky honeydew sheen"],
+            possible_identifications=["Possible aphids (sap-sucking insect)"],
+            confidence_level="moderate",
+            uncertainty_explanation="Visual magnification does not allow species-level confirmation.",
+            possible_causes=["Aphid colonization", "Ant-tended sap-sucking pests"],
+            prevention_recommendations=["Inspect natural ladybird beetle predators", "Avoid excess nitrogen"],
+            suggested_next_steps=["Check neighboring shoots", "Take a closer macro photo if possible"],
+            when_to_consult_expert="Consult a local agricultural extension officer before applying treatments.",
+        )
+
+        mock_gen = AsyncMock(
+            side_effect=[
+                SimpleNamespace(parsed=sample_analysis, text=sample_analysis.model_dump_json()),
+                SimpleNamespace(text="For those aphids on chilli, encourage ladybird beetles and avoid excess nitrogen."),
+            ]
+        )
+        mock_client = SimpleNamespace(
+            aio=SimpleNamespace(models=SimpleNamespace(generate_content=mock_gen))
+        )
+        test_service = GeminiAgriculturalService(client=mock_client)
+
+        from app.core.config import get_settings
+
+        app.dependency_overrides[get_settings] = lambda: configured
+        try:
+            with patch("app.services.ai_router.gemini_service", test_service):
+                cid = self.client.post("/api/chat/new").json()["conversation_id"]
+
+                r_img = self.client.post(
+                    "/api/analyze-image",
+                    files={"image": ("leaf.png", _make_minimal_png(), "image/png")},
+                    data={
+                        "question": "What is on this leaf?",
+                        "conversation_id": cid,
+                        "history": json.dumps([]),
+                    },
+                )
+                self.assertEqual(r_img.status_code, 200)
+                body = r_img.json()
+                self.assertEqual(body["analysis"]["affected_crop"], "Chilli")
+                self.assertEqual(body["analysis"]["confidence_level"], "moderate")
+                self.assertEqual(body["history_length"], 2)
+
+                # Follow-up question on the same conversation_id
+                r_follow = self.client.post(
+                    "/api/chat",
+                    json={"conversation_id": cid, "message": "How do I prevent them?", "history": []},
+                )
+                self.assertEqual(r_follow.status_code, 200)
+                self.assertIn("ladybird", r_follow.json()["reply"])
+                follow_contents = mock_gen.call_args_list[1].kwargs["contents"]
+                self.assertEqual(len(follow_contents), 3)
+                self.assertIn("Chilli", follow_contents[1].parts[0].text)
+
+                session_store.clear_session(cid)
         finally:
             app.dependency_overrides.clear()
 

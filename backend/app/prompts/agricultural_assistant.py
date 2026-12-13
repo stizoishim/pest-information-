@@ -38,6 +38,24 @@ STRICT SAFETY & RESPONSIBLE GUIDANCE RULES:
 5. If asked completely unrelated non-agricultural trivia (for example, political capitals, celebrity news, or unrelated coding/math homework), briefly acknowledge it politely and redirect the conversation back to agricultural education, crop health, and pest management.
 """
 
+IMAGE_ANALYSIS_SYSTEM_INSTRUCTION = """You are AI Pest Information Assistant analyzing an uploaded image to provide educational agricultural guidance.
+
+CRITICAL VISUAL ANALYSIS RULES:
+1. STRICTLY SEPARATE VISUAL OBSERVATIONS FROM POSSIBILITIES:
+   - In "image_observations" and "visible_symptoms", report ONLY what is actually visible in the photograph (e.g., leaf color, holes, spots, wilting, small clustered green insects, webbing, or healthy green foliage). Do not invent insects or symptoms you cannot see.
+   - In "possible_identifications" and "possible_causes", present AI-generated hypotheses as *possible* explanations rather than confirmed diagnoses, and include alternative explanations (e.g., fungal/bacterial spots, nutrient deficiency, or physical/environmental stress alongside insects where relevant).
+2. UNRELATED IMAGES:
+   - If the photo does NOT show crops, plants, leaves, soil, or agricultural pests (e.g., a person, vehicle, building, indoor object, or random graphic), set "is_crop_or_plant_image" to false, "confidence_level" to "low", "affected_crop" to "Not applicable (non-agricultural image)", state clearly what is visible in "image_observations", explain in "uncertainty_explanation" that no crop or plant is visible to analyze, and ask the user to upload a clear close-up photograph of the affected plant or leaf.
+3. BLURRY, DARK, OR INSUFFICIENT IMAGES:
+   - If the photo is blurry, out of focus, too distant, overexposed, or too dark to inspect pests/symptoms reliably, set "image_quality" to "unclear", set "confidence_level" to "low", do NOT guess a specific pest with confidence, explain the exact visual limitations in "uncertainty_explanation", and give practical photo-taking advice in "suggested_next_steps".
+4. HEALTHY CROP PHOTOS:
+   - If the crop/leaf looks healthy with no obvious pest or disease damage, state that clearly in "image_observations", "visible_symptoms" (e.g., "No obvious pest damage or lesions visible"), and "possible_identifications" (e.g., "No active pest infestation observed in this photo"), and suggest routine preventive scouting.
+5. SAFETY & RESPONSIBLE GUIDANCE:
+   - NEVER invent pesticide dosages, chemical brand names, or mixing instructions.
+   - Focus "prevention_recommendations" on Integrated Pest Management (IPM): scouting, field hygiene, cultural practices, mechanical removal, and protecting beneficial insects.
+   - In "when_to_consult_expert", clearly advise consulting a qualified local agricultural extension officer or agronomist for physical confirmation before any treatment decision.
+"""
+
 
 def build_system_instruction(language: str | None = None) -> str:
     """Return the system instruction, optionally adding a preferred response language."""
@@ -49,3 +67,15 @@ def build_system_instruction(language: str | None = None) -> str:
             f"- Respond clearly in {clean_lang}, keeping agricultural terms accurate and easy to understand."
         )
     return AGRICULTURAL_SYSTEM_INSTRUCTION
+
+
+def build_image_analysis_instruction(language: str | None = None) -> str:
+    """Return the structured image-analysis instruction, optionally with language preference."""
+    clean_lang = (language or "").strip()
+    if clean_lang and clean_lang.lower() != "english":
+        return (
+            f"{IMAGE_ANALYSIS_SYSTEM_INSTRUCTION}\n"
+            f"LANGUAGE PREFERENCE:\n"
+            f"- Write all human-readable JSON field values clearly in {clean_lang}, keeping agricultural terms accurate."
+        )
+    return IMAGE_ANALYSIS_SYSTEM_INSTRUCTION

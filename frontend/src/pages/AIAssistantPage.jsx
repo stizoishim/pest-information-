@@ -9,17 +9,20 @@ import {
   MessageSquarePlus,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
   Trash2,
+  UploadCloud,
   User,
   X,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
-import { sendAssistantMessage } from "../services/chatService";
+import { analyzeCropImage, sendAssistantMessage } from "../services/chatService";
 import { StatusBadge } from "../components/StatusBadge";
+import { ImageAnalysisCard } from "../components/ImageAnalysisCard";
 
 const SUGGESTED_QUESTIONS = [
   "What are crop pests?",
@@ -31,7 +34,8 @@ const SUGGESTED_QUESTIONS = [
 ];
 
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
-const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
+const ALLOWED_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 
 export function AIAssistantPage() {
   const {
@@ -56,7 +60,9 @@ export function AIAssistantPage() {
   const [inputValue, setInputValue] = useState("");
   const [selectedImage, setSelectedImage] = useState(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
   const [sending, setSending] = useState(false);
+  const [analyzingImage, setAnalyzingImage] = useState(false);
   const [chatError, setChatError] = useState(null);
   const [lastFailedPayload, setLastFailedPayload] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
@@ -78,20 +84,26 @@ export function AIAssistantPage() {
     }
   }, [activeConversation?.messages?.length, sending, preferences.autoScroll]);
 
-  const handleImageSelect = (event) => {
+  const processSelectedFile = (file) => {
     setChatError(null);
-    const file = event.target.files?.[0];
     if (!file) return;
 
-    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
-      setChatError("Unsupported image format. Please select a JPG, PNG, or WebP photo.");
-      event.target.value = "";
+    const lowerName = (file.name || "").toLowerCase();
+    const hasValidExt = ALLOWED_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+    const hasValidType = file.type ? ALLOWED_IMAGE_TYPES.includes(file.type.toLowerCase()) : hasValidExt;
+
+    if (!hasValidType && !hasValidExt) {
+      setChatError("Unsupported file format. Please select a JPG, JPEG, PNG, or WEBP image.");
+      return;
+    }
+
+    if (file.size === 0) {
+      setChatError("The selected image file is empty.");
       return;
     }
 
     if (file.size > MAX_IMAGE_SIZE_BYTES) {
-      setChatError("Image exceeds 5 MB limit. Please upload a smaller photo.");
-      event.target.value = "";
+      setChatError("Image exceeds the 5 MB size limit. Please choose a smaller photo.");
       return;
     }
 
@@ -104,6 +116,32 @@ export function AIAssistantPage() {
       setChatError("Could not read the selected image file.");
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleImageSelect = (event) => {
+    const file = event.target.files?.[0];
+    processSelectedFile(file);
+    event.target.value = "";
+  };
+
+  const handleDragOver = (event) => {
+    event.preventDefault();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (event) => {
+    event.preventDefault();
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setIsDragging(false);
+  };
+
+  const handleDrop = (event) => {
+    event.preventDefault();
+    setIsDragging(false);
+    const file = event.dataTransfer?.files?.[0];
+    if (file) {
+      processSelectedFile(file);
+    }
   };
 
   const removeSelectedImage = () => {
@@ -128,30 +166,52 @@ export function AIAssistantPage() {
     conversationId,
     text,
     history,
-    imageDataUrl,
+    imageFile,
   }) => {
     setSending(true);
+    setAnalyzingImage(Boolean(imageFile));
     setChatError(null);
     setLastFailedPayload(null);
 
     try {
-      const response = await sendAssistantMessage({
-        conversationId,
-        message: text,
-        history,
-        language: preferences.language,
-        imageDataUrl,
-      });
+      if (imageFile) {
+        const response = await analyzeCropImage({
+          conversationId,
+          imageFile,
+          question: text,
+          history,
+          language: preferences.language,
+        });
 
-      addMessagesToConversation(conversationId, [
-        {
-          id: `msg-ai-${Date.now()}`,
-          role: "assistant",
-          model: response.model,
-          content: response.reply,
-          timestamp: response.created_at || new Date().toISOString(),
-        },
-      ]);
+        addMessagesToConversation(conversationId, [
+          {
+            id: `msg-ai-${Date.now()}`,
+            role: "assistant",
+            model: response.model,
+            provider: response.provider,
+            content: response.reply,
+            structuredAnalysis: response.analysis,
+            timestamp: response.created_at || new Date().toISOString(),
+          },
+        ]);
+      } else {
+        const response = await sendAssistantMessage({
+          conversationId,
+          message: text,
+          history,
+          language: preferences.language,
+        });
+
+        addMessagesToConversation(conversationId, [
+          {
+            id: `msg-ai-${Date.now()}`,
+            role: "assistant",
+            model: response.model,
+            content: response.reply,
+            timestamp: response.created_at || new Date().toISOString(),
+          },
+        ]);
+      }
     } catch (err) {
       const errMessage =
         err?.message || "Unable to reach the AI assistant right now. Please retry.";
@@ -160,28 +220,32 @@ export function AIAssistantPage() {
         conversationId,
         text,
         history,
-        imageDataUrl,
+        imageFile,
       });
     } finally {
       setSending(false);
+      setAnalyzingImage(false);
     }
   };
 
   const handleSend = async (overrideText = null) => {
     const text = (overrideText ?? inputValue).trim();
-    if (!text && !selectedImage) return;
+    const attachedFile = overrideText === null ? selectedImage : null;
+    if (!text && !attachedFile) return;
     if (sending) return;
 
-    const effectiveText = text || "Please examine this uploaded crop photo and explain possible pest symptoms.";
+    const effectiveText =
+      text || "Please analyze this uploaded crop image for visible pests, symptoms, or damage.";
     let targetConvId = activeConversationId;
     let existingMessages = activeConversation?.messages || [];
 
     if (!targetConvId || !activeConversation) {
-      targetConvId = createNewConversation(effectiveText.slice(0, 42));
+      targetConvId = createNewConversation(
+        attachedFile ? `Image: ${attachedFile.name.slice(0, 30)}` : effectiveText.slice(0, 42)
+      );
       existingMessages = [];
     }
 
-    // Send clean prior turns (excluding sample demo previews and system alerts)
     const priorHistory = existingMessages
       .filter(
         (m) =>
@@ -196,13 +260,13 @@ export function AIAssistantPage() {
         content: m.content,
       }));
 
-    const attachedPreview = imagePreviewUrl || null;
-    const attachedName = selectedImage?.name || null;
+    const attachedPreview = overrideText === null ? imagePreviewUrl || null : null;
+    const attachedName = attachedFile?.name || null;
 
     if (overrideText === null) {
       setInputValue("");
+      removeSelectedImage();
     }
-    removeSelectedImage();
 
     const userMessage = {
       id: `msg-user-${Date.now()}`,
@@ -216,14 +280,14 @@ export function AIAssistantPage() {
     addMessagesToConversation(
       targetConvId,
       [userMessage],
-      effectiveText.slice(0, 42)
+      attachedFile ? `Image: ${attachedFile.name.slice(0, 30)}` : effectiveText.slice(0, 42)
     );
 
     await submitToBackend({
       conversationId: targetConvId,
       text: effectiveText,
       history: priorHistory,
-      imageDataUrl: attachedPreview,
+      imageFile: attachedFile,
     });
   };
 
@@ -244,7 +308,25 @@ export function AIAssistantPage() {
   const messages = activeConversation?.messages || [];
 
   return (
-    <div className="mx-auto flex h-[calc(100vh-11rem)] min-h-[580px] max-w-7xl overflow-hidden rounded-3xl border border-emerald-900/10 bg-white shadow-sm dark:border-emerald-500/20 dark:bg-[#0e1913]">
+    <div
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="relative mx-auto flex h-[calc(100vh-11rem)] min-h-[580px] max-w-7xl overflow-hidden rounded-3xl border border-emerald-900/10 bg-white shadow-sm dark:border-emerald-500/20 dark:bg-[#0e1913]"
+    >
+      {/* Drag-and-Drop Overlay */}
+      {isDragging && (
+        <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-emerald-950/75 p-6 text-center text-white backdrop-blur-xs">
+          <div className="flex h-16 w-16 items-center justify-center rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-500/20">
+            <UploadCloud className="h-8 w-8 text-emerald-300" />
+          </div>
+          <p className="text-base font-bold">Drop crop photo to upload</p>
+          <p className="text-xs text-emerald-200">
+            Supports JPG, JPEG, PNG, and WEBP up to 5 MB
+          </p>
+        </div>
+      )}
+
       {/* Chat History Inner Sidebar */}
       {historySidebarOpen && (
         <aside className="hidden w-72 shrink-0 flex-col border-r border-emerald-900/10 bg-emerald-50/40 dark:border-emerald-500/15 dark:bg-[#0a140f] md:flex">
@@ -434,11 +516,11 @@ export function AIAssistantPage() {
               </div>
               <div>
                 <h3 className="text-lg font-bold text-emerald-950 dark:text-emerald-50">
-                  Ask the AI Pest Information Assistant
+                  Ask or Upload a Crop Photo for Pest Analysis
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-emerald-900/70 dark:text-emerald-200/70">
-                  Ask about crop pests, plant symptoms, Integrated Pest Management (IPM), or
-                  general agricultural concepts. Multi-turn follow-up questions are supported.
+                  Ask about crop pests and IPM, or upload/drag-and-drop a crop leaf photo (JPG,
+                  PNG, WEBP) for structured AI visual inspection and follow-up discussion.
                 </p>
               </div>
 
@@ -479,7 +561,11 @@ export function AIAssistantPage() {
                   )}
 
                   <div
-                    className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-xs sm:max-w-[74%] ${
+                    className={`rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-xs ${
+                      msg.structuredAnalysis
+                        ? "w-full max-w-[92%] sm:max-w-[85%]"
+                        : "max-w-[82%] sm:max-w-[74%]"
+                    } ${
                       isUser
                         ? "bg-emerald-700 text-white dark:bg-emerald-600"
                         : isSystem
@@ -498,7 +584,7 @@ export function AIAssistantPage() {
                         <img
                           src={msg.imagePreview}
                           alt={msg.imageName || "Uploaded crop preview"}
-                          className="max-h-52 w-full object-cover"
+                          className="max-h-56 w-full object-cover"
                         />
                         {msg.imageName && (
                           <p className="bg-black/25 px-2.5 py-1 text-[10px] text-white">
@@ -508,7 +594,14 @@ export function AIAssistantPage() {
                       </div>
                     )}
 
-                    <p className="whitespace-pre-line text-xs sm:text-sm">{msg.content}</p>
+                    {msg.structuredAnalysis ? (
+                      <ImageAnalysisCard
+                        analysis={msg.structuredAnalysis}
+                        onConsultExpert={() => navigateTo("experts")}
+                      />
+                    ) : (
+                      <p className="whitespace-pre-line text-xs sm:text-sm">{msg.content}</p>
+                    )}
 
                     <div className="mt-2 flex items-center justify-between gap-4">
                       {preferences.showTimestamps && (
@@ -570,7 +663,11 @@ export function AIAssistantPage() {
                   <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-600 dark:bg-emerald-400 [animation-delay:-0.1s]" />
                   <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-600 dark:bg-emerald-400" />
                 </span>
-                <span>AI Pest Assistant is preparing your answer...</span>
+                <span>
+                  {analyzingImage
+                    ? "Analyzing uploaded crop photo with Gemini Vision..."
+                    : "AI Pest Assistant is preparing your answer..."}
+                </span>
               </div>
             </div>
           )}
@@ -634,28 +731,43 @@ export function AIAssistantPage() {
           )}
 
           {imagePreviewUrl && (
-            <div className="mb-3 inline-flex items-center gap-3 rounded-xl border border-emerald-900/15 bg-emerald-50/70 p-2 dark:border-emerald-500/25 dark:bg-emerald-950/40">
-              <img
-                src={imagePreviewUrl}
-                alt="Selected crop preview"
-                className="h-12 w-12 rounded-lg object-cover"
-              />
-              <div className="text-xs">
-                <p className="font-semibold text-emerald-950 dark:text-emerald-100">
-                  {selectedImage?.name}
-                </p>
-                <p className="text-[11px] text-emerald-800/70 dark:text-emerald-300/70">
-                  {selectedImage ? `${Math.round(selectedImage.size / 1024)} KB • Ready` : ""}
-                </p>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-900/15 bg-emerald-50/70 p-2.5 dark:border-emerald-500/25 dark:bg-emerald-950/40">
+              <div className="flex items-center gap-3 min-w-0">
+                <img
+                  src={imagePreviewUrl}
+                  alt="Selected crop preview"
+                  className="h-14 w-14 shrink-0 rounded-lg object-cover border border-emerald-900/10"
+                />
+                <div className="min-w-0 text-xs">
+                  <p className="truncate font-semibold text-emerald-950 dark:text-emerald-100">
+                    {selectedImage?.name}
+                  </p>
+                  <p className="text-[11px] text-emerald-800/70 dark:text-emerald-300/70">
+                    {selectedImage ? `${Math.round(selectedImage.size / 1024)} KB • Ready for AI image analysis` : ""}
+                  </p>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={removeSelectedImage}
-                className="rounded-lg p-1 text-emerald-900/70 hover:bg-emerald-900/10 dark:text-emerald-200 cursor-pointer"
-                aria-label="Remove uploaded image"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={sending}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-900/15 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-50 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-200 cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  onClick={removeSelectedImage}
+                  disabled={sending}
+                  className="rounded-lg p-1.5 text-emerald-900/70 hover:bg-emerald-900/10 dark:text-emerald-200 cursor-pointer"
+                  aria-label="Remove uploaded image"
+                  title="Remove uploaded image"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -663,7 +775,7 @@ export function AIAssistantPage() {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
               onChange={handleImageSelect}
               className="hidden"
               id="crop-image-upload"
@@ -671,8 +783,9 @@ export function AIAssistantPage() {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title="Upload crop image (JPG, PNG, WebP up to 5 MB)"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-900/15 bg-emerald-50/70 text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-300 dark:hover:bg-emerald-900/50 cursor-pointer"
+              disabled={sending}
+              title="Upload crop image (JPG, JPEG, PNG, WEBP up to 5 MB) or drag & drop"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-900/15 bg-emerald-50/70 text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-300 dark:hover:bg-emerald-900/50 cursor-pointer"
               aria-label="Upload crop image"
             >
               <ImagePlus className="h-5 w-5" />
@@ -684,9 +797,11 @@ export function AIAssistantPage() {
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={
-                preferences.enterToSend
-                  ? "Ask about crop pests, symptoms, or IPM (Enter to send, Shift+Enter for newline)..."
-                  : "Ask about crop pests, symptoms, or IPM..."
+                selectedImage
+                  ? "Optional: ask a question about this crop photo (or press Send to analyze)..."
+                  : preferences.enterToSend
+                  ? "Ask about crop pests, symptoms, or drop a photo (Enter to send)..."
+                  : "Ask about crop pests, symptoms, or drop a photo..."
               }
               className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-emerald-900/15 bg-emerald-50/40 px-3.5 py-2.5 text-sm text-emerald-950 placeholder:text-emerald-900/45 focus:border-emerald-600 focus:outline-none dark:border-emerald-500/20 dark:bg-[#0b1610] dark:text-emerald-50 dark:placeholder:text-emerald-200/40"
             />
@@ -698,14 +813,14 @@ export function AIAssistantPage() {
               className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500 cursor-pointer"
             >
               {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              <span className="hidden sm:inline">Send</span>
+              <span className="hidden sm:inline">{selectedImage ? "Analyze" : "Send"}</span>
             </button>
           </div>
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-900/60 dark:text-emerald-200/60">
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-              Educational guidance only — consult an agricultural expert before applying treatments.
+              Educational analysis only — consult an agricultural expert before applying treatments.
             </span>
             <button
               type="button"

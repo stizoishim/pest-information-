@@ -58,6 +58,11 @@ class Settings(BaseSettings):
         default=60, ge=10, le=3600, alias="CHAT_RATE_LIMIT_WINDOW_SECONDS"
     )
 
+    # Image upload validation
+    image_max_bytes: int = Field(
+        default=5 * 1024 * 1024, ge=1024, le=15 * 1024 * 1024, alias="IMAGE_MAX_BYTES"
+    )
+
     supabase_url: str = Field(default="", alias="SUPABASE_URL")
     supabase_anon_key: str = Field(default="", alias="SUPABASE_ANON_KEY")
     supabase_service_role_key: str = Field(default="", alias="SUPABASE_SERVICE_ROLE_KEY")

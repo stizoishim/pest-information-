@@ -14,8 +14,12 @@ from openai import (
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
-from app.prompts.agricultural_assistant import build_system_instruction
-from app.schemas.chat import AIStatusResponse
+from app.prompts.agricultural_assistant import (
+    build_image_analysis_instruction,
+    build_system_instruction,
+)
+from app.schemas.chat import AIStatusResponse, StructuredImageAnalysis
+from app.services.gemini_service import format_analysis_summary
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +247,61 @@ class OpenAIAgriculturalService:
         return {
             "reply": reply_text,
             "model": getattr(response, "model", None) or cfg.openai_model,
+        }
+
+    async def analyze_image(
+        self,
+        *,
+        image_bytes: bytes,
+        mime_type: str,
+        question: str,
+        history: List[Dict[str, str]],
+        conversation_id: str,
+        language: Optional[str] = None,
+        settings: Optional[Settings] = None,
+    ) -> Dict[str, Any]:
+        """Perform structured multimodal crop/pest image analysis via OpenAI Responses API."""
+        import base64
+
+        cfg = settings or get_settings()
+        client = self._build_client(cfg)
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        data_url = f"data:{mime_type};base64,{b64}"
+
+        instructions = build_image_analysis_instruction(language=language)
+        input_messages = self.build_input_messages(
+            history=history,
+            user_message=question,
+            image_data_url=data_url,
+        )
+        try:
+            response = await client.responses.parse(
+                model=cfg.openai_model,
+                instructions=instructions,
+                input=input_messages,
+                text_format=StructuredImageAnalysis,
+                max_output_tokens=max(cfg.openai_max_output_tokens, 1000),
+            )
+            analysis = getattr(response, "output_parsed", None)
+        except Exception as exc:
+            raise AppError(
+                message="OpenAI image analysis failed. Please check your OpenAI configuration.",
+                status_code=502,
+                code="ai_upstream_error",
+            ) from exc
+
+        if not isinstance(analysis, StructuredImageAnalysis):
+            raise AppError(
+                message="The AI service could not produce a structured image analysis.",
+                status_code=502,
+                code="ai_invalid_analysis",
+            )
+
+        return {
+            "analysis": analysis,
+            "reply": format_analysis_summary(analysis),
+            "model": getattr(response, "model", None) or cfg.openai_model,
+            "provider": "openai",
         }
 
 

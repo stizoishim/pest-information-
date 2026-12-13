@@ -41,3 +41,29 @@ export async function sendAssistantMessage({
     }),
   });
 }
+
+export async function analyzeCropImage({
+  conversationId,
+  imageFile,
+  question,
+  history = [],
+  language = "English",
+}) {
+  const formData = new FormData();
+  formData.append("image", imageFile);
+  formData.append(
+    "question",
+    question || "Please analyze this crop image for possible pests, symptoms, or damage."
+  );
+  if (conversationId) {
+    formData.append("conversation_id", conversationId);
+  }
+  formData.append("history", JSON.stringify(history));
+  formData.append("language", language || "English");
+
+  return apiRequest("/api/analyze-image", {
+    method: "POST",
+    timeoutMs: 45000,
+    body: formData,
+  });
+}

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import logging
 import time
 from typing import Any, Dict, List, Optional
@@ -11,8 +12,11 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
-from app.prompts.agricultural_assistant import build_system_instruction
-from app.schemas.chat import AIStatusResponse
+from app.prompts.agricultural_assistant import (
+    build_image_analysis_instruction,
+    build_system_instruction,
+)
+from app.schemas.chat import AIStatusResponse, StructuredImageAnalysis
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +43,36 @@ def _extract_gemini_text(response: Any) -> str:
             if isinstance(part_text, str) and part_text.strip():
                 parts.append(part_text.strip())
     return "\n\n".join(parts).strip()
+
+
+def format_analysis_summary(analysis: StructuredImageAnalysis) -> str:
+    """Format structured image analysis into a clear readable summary for chat history and copy."""
+    lines = [
+        f"Image Quality: {analysis.image_quality.capitalize()} | Confidence: {analysis.confidence_level.capitalize()}",
+        f"Affected Crop (if identifiable): {analysis.affected_crop}",
+        "",
+        "Direct Visual Observations:",
+        *[f"• {obs}" for obs in analysis.image_observations],
+        "",
+        "Visible Symptoms:",
+        *[f"• {sym}" for sym in analysis.visible_symptoms],
+        "",
+        "AI-Generated Possibilities (Not a Confirmed Diagnosis):",
+        *[f"• {ident}" for ident in analysis.possible_identifications],
+        f"Uncertainty Note: {analysis.uncertainty_explanation}",
+        "",
+        "Possible Causes:",
+        *[f"• {cause}" for cause in analysis.possible_causes],
+        "",
+        "Prevention Recommendations (IPM):",
+        *[f"• {rec}" for rec in analysis.prevention_recommendations],
+        "",
+        "Suggested Next Steps:",
+        *[f"• {step}" for step in analysis.suggested_next_steps],
+        "",
+        f"When to Consult an Agricultural Expert: {analysis.when_to_consult_expert}",
+    ]
+    return "\n".join(lines)
 
 
 class GeminiAgriculturalService:
@@ -90,6 +124,8 @@ class GeminiAgriculturalService:
         self,
         history: List[Dict[str, str]],
         user_message: str,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: Optional[str] = None,
         image_data_url: Optional[str] = None,
     ) -> List[types.Content]:
         """Convert chat history and latest user turn into Gemini Content objects."""
@@ -107,7 +143,11 @@ class GeminiAgriculturalService:
                 )
 
         user_parts: List[types.Part] = [types.Part.from_text(text=user_message)]
-        if image_data_url:
+        if image_bytes is not None and image_mime_type:
+            user_parts.append(
+                types.Part.from_bytes(data=image_bytes, mime_type=image_mime_type)
+            )
+        elif image_data_url:
             try:
                 mime_type, raw_bytes = _decode_image_data_url(image_data_url)
                 user_parts.append(
@@ -123,34 +163,17 @@ class GeminiAgriculturalService:
         contents.append(types.Content(role="user", parts=user_parts))
         return contents
 
-    async def generate_reply(
+    async def _call_gemini(
         self,
         *,
-        user_message: str,
-        history: List[Dict[str, str]],
+        cfg: Settings,
+        client: genai.Client,
+        contents: List[types.Content],
+        config: types.GenerateContentConfig,
         conversation_id: str,
-        language: Optional[str] = None,
-        image_data_url: Optional[str] = None,
-        settings: Optional[Settings] = None,
-    ) -> Dict[str, Any]:
-        """Generate an educational agricultural response via Google Gemini API."""
-        cfg = settings or get_settings()
-        client = self._build_client(cfg)
-
-        instructions = build_system_instruction(language=language)
-        contents = self.build_contents(
-            history=history,
-            user_message=user_message,
-            image_data_url=image_data_url,
-        )
-        config = types.GenerateContentConfig(
-            system_instruction=instructions,
-            max_output_tokens=cfg.gemini_max_output_tokens,
-        )
-
-        started_at = time.monotonic()
+    ) -> Any:
         try:
-            response = await asyncio.wait_for(
+            return await asyncio.wait_for(
                 client.aio.models.generate_content(
                     model=cfg.gemini_model,
                     contents=contents,
@@ -226,7 +249,41 @@ class GeminiAgriculturalService:
                 code="ai_upstream_error",
             ) from exc
 
+    async def generate_reply(
+        self,
+        *,
+        user_message: str,
+        history: List[Dict[str, str]],
+        conversation_id: str,
+        language: Optional[str] = None,
+        image_data_url: Optional[str] = None,
+        settings: Optional[Settings] = None,
+    ) -> Dict[str, Any]:
+        """Generate an educational agricultural response via Google Gemini API."""
+        cfg = settings or get_settings()
+        client = self._build_client(cfg)
+
+        instructions = build_system_instruction(language=language)
+        contents = self.build_contents(
+            history=history,
+            user_message=user_message,
+            image_data_url=image_data_url,
+        )
+        config = types.GenerateContentConfig(
+            system_instruction=instructions,
+            max_output_tokens=cfg.gemini_max_output_tokens,
+        )
+
+        started_at = time.monotonic()
+        response = await self._call_gemini(
+            cfg=cfg,
+            client=client,
+            contents=contents,
+            config=config,
+            conversation_id=conversation_id,
+        )
         elapsed_ms = int((time.monotonic() - started_at) * 1000)
+
         reply_text = _extract_gemini_text(response)
         if not reply_text:
             logger.warning(
@@ -248,6 +305,86 @@ class GeminiAgriculturalService:
         return {
             "reply": reply_text,
             "model": cfg.gemini_model,
+        }
+
+    async def analyze_image(
+        self,
+        *,
+        image_bytes: bytes,
+        mime_type: str,
+        question: str,
+        history: List[Dict[str, str]],
+        conversation_id: str,
+        language: Optional[str] = None,
+        settings: Optional[Settings] = None,
+    ) -> Dict[str, Any]:
+        """Perform structured multimodal crop/pest image analysis via Google Gemini."""
+        cfg = settings or get_settings()
+        client = self._build_client(cfg)
+
+        instructions = build_image_analysis_instruction(language=language)
+        contents = self.build_contents(
+            history=history,
+            user_message=question,
+            image_bytes=image_bytes,
+            image_mime_type=mime_type,
+        )
+        config = types.GenerateContentConfig(
+            system_instruction=instructions,
+            max_output_tokens=max(cfg.gemini_max_output_tokens, 1000),
+            response_mime_type="application/json",
+            response_schema=StructuredImageAnalysis,
+        )
+
+        started_at = time.monotonic()
+        response = await self._call_gemini(
+            cfg=cfg,
+            client=client,
+            contents=contents,
+            config=config,
+            conversation_id=conversation_id,
+        )
+        elapsed_ms = int((time.monotonic() - started_at) * 1000)
+
+        parsed = getattr(response, "parsed", None)
+        analysis: Optional[StructuredImageAnalysis] = None
+        if isinstance(parsed, StructuredImageAnalysis):
+            analysis = parsed
+        elif isinstance(parsed, dict):
+            analysis = StructuredImageAnalysis.model_validate(parsed)
+        else:
+            raw_text = _extract_gemini_text(response)
+            if raw_text:
+                try:
+                    analysis = StructuredImageAnalysis.model_validate(json.loads(raw_text))
+                except Exception as exc:
+                    logger.warning(
+                        "Gemini image analysis returned invalid JSON for conversation=%s: %s",
+                        conversation_id,
+                        exc,
+                    )
+
+        if analysis is None:
+            raise AppError(
+                message="The AI service could not produce a structured image analysis. Please retry with a clearer photo.",
+                status_code=502,
+                code="ai_invalid_analysis",
+            )
+
+        logger.info(
+            "Gemini image analysis generated conversation=%s model=%s crop_related=%s quality=%s latency_ms=%d",
+            conversation_id,
+            cfg.gemini_model,
+            analysis.is_crop_or_plant_image,
+            analysis.image_quality,
+            elapsed_ms,
+        )
+
+        return {
+            "analysis": analysis,
+            "reply": format_analysis_summary(analysis),
+            "model": cfg.gemini_model,
+            "provider": "gemini",
         }
 
 

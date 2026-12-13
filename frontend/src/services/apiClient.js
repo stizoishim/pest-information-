@@ -16,6 +16,7 @@ export async function apiRequest(path, options = {}) {
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   const url = `${env.apiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+  const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
 
   try {
     const response = await fetch(url, {
@@ -23,7 +24,7 @@ export async function apiRequest(path, options = {}) {
       signal: controller.signal,
       headers: {
         Accept: "application/json",
-        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(!isFormData && options.body ? { "Content-Type": "application/json" } : {}),
         ...(options.headers || {}),
       },
     });

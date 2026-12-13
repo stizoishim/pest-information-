@@ -78,8 +78,38 @@ class ChatResponse(BaseModel):
     disclaimer: str
 
 
+class StructuredImageAnalysis(BaseModel):
+    """Structured multimodal educational analysis of an uploaded crop image."""
+
+    is_crop_or_plant_image: bool
+    image_quality: Literal["clear", "moderate", "unclear"]
+    image_observations: List[str] = Field(..., min_length=1, max_length=8)
+    affected_crop: str = Field(..., min_length=1, max_length=120)
+    visible_symptoms: List[str] = Field(..., min_length=1, max_length=8)
+    possible_identifications: List[str] = Field(..., min_length=1, max_length=6)
+    confidence_level: Literal["low", "moderate", "high"]
+    uncertainty_explanation: str = Field(..., min_length=1, max_length=600)
+    possible_causes: List[str] = Field(..., min_length=1, max_length=8)
+    prevention_recommendations: List[str] = Field(..., min_length=1, max_length=8)
+    suggested_next_steps: List[str] = Field(..., min_length=1, max_length=8)
+    when_to_consult_expert: str = Field(..., min_length=1, max_length=500)
+
+
+class ImageAnalysisResponse(BaseModel):
+    """Response payload returned by the dedicated crop image analysis endpoint."""
+
+    conversation_id: str
+    reply: str
+    analysis: StructuredImageAnalysis
+    model: str
+    provider: str
+    created_at: datetime
+    history_length: int
+    disclaimer: str
+
+
 class AIStatusResponse(BaseModel):
-    """Non-sensitive status of OpenAI configuration readiness."""
+    """Non-sensitive status of active AI provider configuration readiness."""
 
     configured: bool
     ready: bool
