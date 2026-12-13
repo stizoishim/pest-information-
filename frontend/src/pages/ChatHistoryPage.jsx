@@ -1,0 +1,141 @@
+import { useMemo, useState } from "react";
+import {
+  Clock,
+  MessageSquare,
+  MessageSquarePlus,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { useApp } from "../context/AppContext";
+
+export function ChatHistoryPage() {
+  const {
+    conversations,
+    createNewConversation,
+    deleteConversation,
+    navigateTo,
+  } = useApp();
+
+  const [query, setQuery] = useState("");
+
+  const filteredConversations = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return conversations;
+    return conversations.filter(
+      (conv) =>
+        conv.title.toLowerCase().includes(q) ||
+        conv.messages.some((m) => m.content.toLowerCase().includes(q))
+    );
+  }, [conversations, query]);
+
+  const handleCreateNew = () => {
+    createNewConversation("New Pest Inquiry");
+    navigateTo("assistant");
+  };
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      {/* Header Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-900/10 bg-white p-5 shadow-sm dark:border-emerald-500/15 dark:bg-[#101c16]">
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-800/50 dark:text-emerald-300/50" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search conversation titles or message text..."
+            className="w-full rounded-xl border border-emerald-900/15 bg-emerald-50/40 py-2.5 pl-10 pr-4 text-sm text-emerald-950 placeholder:text-emerald-900/45 focus:border-emerald-600 focus:outline-none dark:border-emerald-500/20 dark:bg-[#0b1610] dark:text-emerald-50"
+          />
+        </div>
+
+        <button
+          type="button"
+          onClick={handleCreateNew}
+          className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 cursor-pointer"
+        >
+          <MessageSquarePlus className="h-4 w-4" />
+          New Conversation
+        </button>
+      </div>
+
+      {/* Info Banner */}
+      <p className="text-xs text-emerald-900/65 dark:text-emerald-200/65 px-1">
+        Conversations are stored locally in your browser until persistent database history is
+        connected in a later phase.
+      </p>
+
+      {/* Conversation List */}
+      {filteredConversations.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-emerald-900/20 bg-white p-10 text-center dark:border-emerald-500/25 dark:bg-[#101c16]">
+          <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-50">
+            No conversations match your search
+          </p>
+          <p className="mt-1 text-xs text-emerald-900/65 dark:text-emerald-200/65">
+            Start a new conversation or clear your search filter.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filteredConversations.map((conv) => {
+            const lastMsg = conv.messages[conv.messages.length - 1];
+            return (
+              <div
+                key={conv.id}
+                className="flex flex-col justify-between gap-4 rounded-2xl border border-emerald-900/10 bg-white p-5 shadow-sm transition hover:border-emerald-600/30 dark:border-emerald-500/15 dark:bg-[#101c16] sm:flex-row sm:items-center"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <MessageSquare className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <h3 className="truncate text-sm font-bold text-emerald-950 dark:text-emerald-50">
+                      {conv.title}
+                    </h3>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        conv.isDemo
+                          ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                          : "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                      }`}
+                    >
+                      {conv.isDemo ? "Sample Demo" : "Local Session"}
+                    </span>
+                  </div>
+
+                  <p className="line-clamp-1 text-xs text-emerald-900/70 dark:text-emerald-200/70">
+                    {lastMsg ? lastMsg.content : "Empty conversation — ready for your first question."}
+                  </p>
+
+                  <div className="flex items-center gap-3 text-[11px] text-emerald-900/55 dark:text-emerald-200/55">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3 w-3" />
+                      {new Date(conv.updatedAt).toLocaleString()}
+                    </span>
+                    <span>•</span>
+                    <span>{conv.messages.length} messages</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("assistant", { conversationId: conv.id })}
+                    className="rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 dark:bg-emerald-600 cursor-pointer"
+                  >
+                    Open Chat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteConversation(conv.id)}
+                    aria-label={`Delete ${conv.title}`}
+                    className="rounded-xl border border-rose-500/20 p-2 text-rose-700 transition hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

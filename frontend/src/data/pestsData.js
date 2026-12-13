@@ -1,0 +1,230 @@
+export const PEST_CATEGORIES = [
+  "All",
+  "Sucking Pests",
+  "Chewing & Larvae",
+  "Stem & Shoot Borers",
+  "Mites & Thrips",
+];
+
+export const DEMONSTRATION_PESTS = [
+  {
+    id: "aphids",
+    commonName: "Aphids",
+    scientificName: "Aphis gossypii / Myzus persicae",
+    category: "Sucking Pests",
+    affectedCrops: ["Cotton", "Chilli", "Tomato", "Wheat", "Groundnut"],
+    shortDescription:
+      "Small, soft-bodied sap-sucking insects that cluster on tender shoots, buds, and the undersides of leaves.",
+    symptoms: [
+      "Curled, crinkled, or yellowing young leaves",
+      "Sticky honeydew residue on foliage leading to black sooty mold",
+      "Stunted shoot growth and deformed flower buds",
+    ],
+    ipmNotes: [
+      "Encourage natural predators such as ladybird beetles and lacewings",
+      "Use yellow sticky traps for early population monitoring",
+      "Remove heavily infested weed hosts around field borders",
+    ],
+    severity: "Moderate",
+    visualType: "sucking",
+    isDemo: true,
+  },
+  {
+    id: "yellow-stem-borer",
+    commonName: "Yellow Stem Borer",
+    scientificName: "Scirpophaga incertulas",
+    category: "Stem & Shoot Borers",
+    affectedCrops: ["Rice"],
+    shortDescription:
+      "A major caterpillar pest of rice that bores directly into the stem, disrupting nutrient flow during vegetative and heading stages.",
+    symptoms: [
+      "Dried central leaf whorl ('deadheart') during early vegetative stage",
+      "Empty, whitish upright panicles ('whitehead') during flowering",
+      "Small entry holes near the base of tillers with internal frass",
+    ],
+    ipmNotes: [
+      "Clip rice seedling leaf tips before transplanting to remove egg masses",
+      "Install pheromone traps to monitor adult moth activity",
+      "Practice synchronous planting and destroy stubbles after harvest",
+    ],
+    severity: "High",
+    visualType: "borer",
+    isDemo: true,
+  },
+  {
+    id: "fall-armyworm",
+    commonName: "Fall Armyworm",
+    scientificName: "Spodoptera frugiperda",
+    category: "Chewing & Larvae",
+    affectedCrops: ["Maize", "Sugarcane", "Rice"],
+    shortDescription:
+      "Fast-spreading migratory caterpillar recognizable by an inverted 'Y' marking on the head capsule and four square spots on the tail segment.",
+    symptoms: [
+      "Ragged 'window-pane' feeding holes in whorl leaves",
+      "Coarse sawdust-like frass packed inside the maize funnel",
+      "Damaged developing tassels and cobs in late infestations",
+    ],
+    ipmNotes: [
+      "Scout whorls weekly starting 10 days after crop emergence",
+      "Conserve parasitic wasps and ground predators through selective practices",
+      "Consult local extension advisories when whorl damage exceeds threshold",
+    ],
+    severity: "High",
+    visualType: "larva",
+    isDemo: true,
+  },
+  {
+    id: "tomato-fruit-borer",
+    commonName: "Tomato Fruit Borer",
+    scientificName: "Helicoverpa armigera",
+    category: "Chewing & Larvae",
+    affectedCrops: ["Tomato", "Cotton", "Chilli", "Maize"],
+    shortDescription:
+      "Polyphagous caterpillar that feeds first on tender foliage and buds before boring circular holes into developing fruits and bolls.",
+    symptoms: [
+      "Circular bore holes in green and ripening tomato fruits",
+      "Caterpillar head visible inside fruit with moist frass outside",
+      "Premature flower drop and secondary fruit rot",
+    ],
+    ipmNotes: [
+      "Grow marigold as a trap crop along field rows",
+      "Use pheromone traps (5 per hectare) for early moth detection",
+      "Hand-pick and destroy infested damaged fruits early",
+    ],
+    severity: "High",
+    visualType: "larva",
+    isDemo: true,
+  },
+  {
+    id: "chilli-thrips",
+    commonName: "Chilli Thrips",
+    scientificName: "Scirtothrips dorsalis",
+    category: "Mites & Thrips",
+    affectedCrops: ["Chilli", "Cotton", "Tomato", "Groundnut"],
+    shortDescription:
+      "Microscopic slender insects that rasp leaf epidermis and suck plant sap from tender leaves, buds, and young pods.",
+    symptoms: [
+      "Upward boat-shaped curling of young chilli leaves",
+      "Silvery or bronzed streaks along leaf veins and petioles",
+      "Elongated, stunted petioles and scarred, deformed pods",
+    ],
+    ipmNotes: [
+      "Install blue sticky traps to monitor thrips flights",
+      "Avoid excessive nitrogen fertilizer that encourages overly lush foliage",
+      "Maintain field sanitation and remove heavily infected alternate hosts",
+    ],
+    severity: "High",
+    visualType: "thrips",
+    isDemo: true,
+  },
+  {
+    id: "whitefly",
+    commonName: "Whitefly",
+    scientificName: "Bemisia tabaci",
+    category: "Sucking Pests",
+    affectedCrops: ["Cotton", "Tomato", "Chilli"],
+    shortDescription:
+      "Tiny white-winged sap-sucking insects found underneath leaves that weaken plants and transmit plant viruses such as leaf curl.",
+    symptoms: [
+      "Clouds of tiny white flies fluttering when foliage is disturbed",
+      "Yellowing, chlorotic mottling, and upward/downward leaf curling",
+      "Honeydew excretion and dark sooty mold reducing photosynthesis",
+    ],
+    ipmNotes: [
+      "Use reflective mulches or yellow sticky cards in nursery and early crop stages",
+      "Protect natural enemies such as Encarsia parasitoids",
+      "Rogue out virus-infected seedlings early and consult an agronomist",
+    ],
+    severity: "High",
+    visualType: "sucking",
+    isDemo: true,
+  },
+  {
+    id: "brown-planthopper",
+    commonName: "Brown Planthopper",
+    scientificName: "Nilaparvata lugens",
+    category: "Sucking Pests",
+    affectedCrops: ["Rice"],
+    shortDescription:
+      "Sap-sucking pest that congregates near the water line at the base of rice tillers, capable of causing rapid drying ('hopperburn').",
+    symptoms: [
+      "Patches of rice turning yellow, orange, and then dry brown ('hopperburn')",
+      "Presence of brown nymphs and adults clustered at tiller bases",
+      "Sooty mold near stem bases and reduced grain filling",
+    ],
+    ipmNotes: [
+      "Avoid dense spacing; leave alleyways for better air circulation",
+      "Drain standing water temporarily for 2–3 days if field conditions allow",
+      "Avoid broad-spectrum sprays early in the season that kill spiders and mirid bugs",
+    ],
+    severity: "High",
+    visualType: "sucking",
+    isDemo: true,
+  },
+  {
+    id: "groundnut-leaf-miner",
+    commonName: "Groundnut Leaf Miner",
+    scientificName: "Aproaerema modicella",
+    category: "Chewing & Larvae",
+    affectedCrops: ["Groundnut"],
+    shortDescription:
+      "Small caterpillar that mines inside groundnut leaflets, creating blistered mines before webbing adjacent leaves together.",
+    symptoms: [
+      "Small whitish-brown blotch mines on upper leaflet surfaces",
+      "Folded or webbed leaflets turning brown and scorched from afar",
+      "Severe defoliation during prolonged dry spells",
+    ],
+    ipmNotes: [
+      "Rotate groundnut with non-host cereal crops such as maize or sorghum",
+      "Use light traps or pheromone traps to track adult emergence",
+      "Conserve braconid parasitoids in the field canopy",
+    ],
+    severity: "Moderate",
+    visualType: "larva",
+    isDemo: true,
+  },
+  {
+    id: "sugarcane-early-shoot-borer",
+    commonName: "Early Shoot Borer",
+    scientificName: "Chilo infuscatellus",
+    category: "Stem & Shoot Borers",
+    affectedCrops: ["Sugarcane"],
+    shortDescription:
+      "Destructive borer affecting young sugarcane shoots during the formative first 1–3 months after planting.",
+    symptoms: [
+      "Dry, easily pulled-out central shoot ('deadheart') with foul odor",
+      "Bore holes at ground level in young tillers",
+      "Uneven cane stand and reduced millable stalks",
+    ],
+    ipmNotes: [
+      "Trash mulching along furrows conserves moisture and deters egg laying",
+      "Light earthing-up at 45 days after planting covers vulnerable lower nodes",
+      "Remove and destroy deadhearts before larvae migrate to neighboring tillers",
+    ],
+    severity: "Moderate",
+    visualType: "borer",
+    isDemo: true,
+  },
+  {
+    id: "wheat-aphid",
+    commonName: "Wheat Aphid",
+    scientificName: "Sitobion avenae / Rhopalosiphum padi",
+    category: "Sucking Pests",
+    affectedCrops: ["Wheat", "Maize"],
+    shortDescription:
+      "Green to dark-brown aphids colonizing wheat flag leaves and emerging earheads during cool, cloudy weather.",
+    symptoms: [
+      "Dense aphid colonies on wheat spikes and upper leaves",
+      "Yellowing leaf tips and sticky honeydew on earheads",
+      "Shriveled grains if populations peak during grain-filling stage",
+    ],
+    ipmNotes: [
+      "Inspect field margins first, as infestations typically start along borders",
+      "Monitor ladybird beetle and syrphid fly predator ratios before any action",
+      "Consult local agricultural extension services if threshold densities persist",
+    ],
+    severity: "Moderate",
+    visualType: "sucking",
+    isDemo: true,
+  },
+];
