@@ -162,12 +162,12 @@ export function mergeServerConversations(
       c.messages.length > 0
   );
 
-  // Preserve non-dismissed demo samples cleanly
+  // Preserve non-dismissed demo samples cleanly (only seed fallback demos when server is empty)
   const existingDemos = prev.filter((c) => c.isDemo && !dismissedDemoIds.has(c.id));
   const fallbackDemos =
     existingDemos.length > 0
       ? existingDemos
-      : typeof createDemoConversations === "function"
+      : server.length === 0 && typeof createDemoConversations === "function"
       ? createDemoConversations().filter((c) => !dismissedDemoIds.has(c.id))
       : [];
 

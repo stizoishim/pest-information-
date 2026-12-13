@@ -106,6 +106,21 @@ export function createInitialDemoConversations() {
   ];
 }
 
+export function syncConversationsWithServer(
+  prevConversations,
+  serverItems,
+  dismissedDemoIds = new Set()
+) {
+  const hasServerConversations =
+    Array.isArray(serverItems) && serverItems.length > 0;
+  return mergeServerConversations(prevConversations, serverItems, {
+    createDemoConversations: hasServerConversations
+      ? undefined
+      : createInitialDemoConversations,
+    dismissedDemoIds,
+  });
+}
+
 function revokeConversationBlobPreviews(conversation) {
   if (!conversation || !Array.isArray(conversation.messages)) return;
   for (const msg of conversation.messages) {
@@ -238,10 +253,7 @@ export function AppProvider({ children }) {
       const serverItems = data?.conversations || [];
 
       setConversations((prev) =>
-        mergeServerConversations(prev, serverItems, {
-          createDemoConversations,
-          dismissedDemoIds: dismissedDemoIdsRef.current,
-        })
+        syncConversationsWithServer(prev, serverItems, dismissedDemoIdsRef.current)
       );
 
       if (serverItems.length > 0) {
