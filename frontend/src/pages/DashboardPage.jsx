@@ -43,6 +43,8 @@ export function DashboardPage() {
     healthError,
     lastCheckedAt,
     checkBackendHealth,
+    aiStatus,
+    aiStatusLoading,
     frontendSupabase,
     conversations,
     createNewConversation,
@@ -221,12 +223,36 @@ export function DashboardPage() {
           <div className="rounded-xl border border-emerald-900/10 bg-emerald-50/40 p-4 dark:border-emerald-500/15 dark:bg-[#0b1610]">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-emerald-900/80 dark:text-emerald-200/80">
-                AI Chat & Vision Engine
+                {aiStatus?.provider === "gemini"
+                  ? "Google Gemini Engine"
+                  : aiStatus?.provider === "openai"
+                  ? "OpenAI Assistant Engine"
+                  : "AI Assistant Engine"}
               </span>
-              <StatusBadge label="Pending Phase 3" variant="warning" />
+              <StatusBadge
+                label={
+                  aiStatusLoading
+                    ? "Checking"
+                    : aiStatus?.ready
+                    ? `Ready (${aiStatus.model})`
+                    : health?.status === "ok"
+                    ? "Key Missing"
+                    : "Offline"
+                }
+                variant={
+                  aiStatusLoading
+                    ? "neutral"
+                    : aiStatus?.ready
+                    ? "success"
+                    : health?.status === "ok"
+                    ? "warning"
+                    : "error"
+                }
+              />
             </div>
             <p className="mt-2 text-xs text-emerald-900/65 dark:text-emerald-200/65">
-              Chat interface and image upload preview are ready; OpenAI endpoint connects in Phase 3.
+              {aiStatus?.message ||
+                "Connect backend and configure the active AI provider key in backend/.env."}
             </p>
           </div>
         </div>

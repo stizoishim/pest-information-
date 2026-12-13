@@ -9,6 +9,7 @@ import {
   MessageSquarePlus,
   PanelLeftClose,
   PanelLeftOpen,
+  RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
@@ -37,6 +38,8 @@ export function AIAssistantPage() {
     health,
     healthLoading,
     checkBackendHealth,
+    aiStatus,
+    aiStatusLoading,
     conversations,
     activeConversationId,
     setActiveConversationId,
@@ -55,13 +58,13 @@ export function AIAssistantPage() {
   const [imagePreviewUrl, setImagePreviewUrl] = useState("");
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState(null);
+  const [lastFailedPayload, setLastFailedPayload] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
   const [historySidebarOpen, setHistorySidebarOpen] = useState(true);
 
   const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
 
-  // Sync prefilled prompts when navigated from Crops or Pest Library
   useEffect(() => {
     if (prefilledPrompt) {
       setInputValue(prefilledPrompt);
@@ -69,7 +72,6 @@ export function AIAssistantPage() {
     }
   }, [prefilledPrompt, setPrefilledPrompt]);
 
-  // Auto-scroll to latest message when preference enabled
   useEffect(() => {
     if (preferences.autoScroll && messagesEndRef.current) {
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
@@ -122,73 +124,112 @@ export function AIAssistantPage() {
     }
   };
 
+  const submitToBackend = async ({
+    conversationId,
+    text,
+    history,
+    imageDataUrl,
+  }) => {
+    setSending(true);
+    setChatError(null);
+    setLastFailedPayload(null);
+
+    try {
+      const response = await sendAssistantMessage({
+        conversationId,
+        message: text,
+        history,
+        language: preferences.language,
+        imageDataUrl,
+      });
+
+      addMessagesToConversation(conversationId, [
+        {
+          id: `msg-ai-${Date.now()}`,
+          role: "assistant",
+          model: response.model,
+          content: response.reply,
+          timestamp: response.created_at || new Date().toISOString(),
+        },
+      ]);
+    } catch (err) {
+      const errMessage =
+        err?.message || "Unable to reach the AI assistant right now. Please retry.";
+      setChatError(errMessage);
+      setLastFailedPayload({
+        conversationId,
+        text,
+        history,
+        imageDataUrl,
+      });
+    } finally {
+      setSending(false);
+    }
+  };
+
   const handleSend = async (overrideText = null) => {
     const text = (overrideText ?? inputValue).trim();
     if (!text && !selectedImage) return;
+    if (sending) return;
 
-    setChatError(null);
-
+    const effectiveText = text || "Please examine this uploaded crop photo and explain possible pest symptoms.";
     let targetConvId = activeConversationId;
+    let existingMessages = activeConversation?.messages || [];
+
     if (!targetConvId || !activeConversation) {
-      targetConvId = createNewConversation(text ? text.slice(0, 42) : "Crop Image Inquiry");
+      targetConvId = createNewConversation(effectiveText.slice(0, 42));
+      existingMessages = [];
     }
 
-    const now = new Date().toISOString();
-    const userMessage = {
-      id: `msg-user-${Date.now()}`,
-      role: "user",
-      content: text || "Uploaded crop photo for analysis",
-      imagePreview: imagePreviewUrl || null,
-      imageName: selectedImage?.name || null,
-      timestamp: now,
-    };
+    // Send clean prior turns (excluding sample demo previews and system alerts)
+    const priorHistory = existingMessages
+      .filter(
+        (m) =>
+          (m.role === "user" || m.role === "assistant") &&
+          !m.isDemoSample &&
+          typeof m.content === "string" &&
+          m.content.trim().length > 0
+      )
+      .slice(-14)
+      .map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
 
-    const attachedFile = selectedImage;
+    const attachedPreview = imagePreviewUrl || null;
+    const attachedName = selectedImage?.name || null;
+
     if (overrideText === null) {
       setInputValue("");
     }
     removeSelectedImage();
 
+    const userMessage = {
+      id: `msg-user-${Date.now()}`,
+      role: "user",
+      content: effectiveText,
+      imagePreview: attachedPreview,
+      imageName: attachedName,
+      timestamp: new Date().toISOString(),
+    };
+
     addMessagesToConversation(
       targetConvId,
       [userMessage],
-      text ? text.slice(0, 42) : "Crop Image Inquiry"
+      effectiveText.slice(0, 42)
     );
 
-    setSending(true);
-    try {
-      const result = await sendAssistantMessage({
-        conversationId: targetConvId,
-        message: text,
-        imageFile: attachedFile,
-        health,
-      });
+    await submitToBackend({
+      conversationId: targetConvId,
+      text: effectiveText,
+      history: priorHistory,
+      imageDataUrl: attachedPreview,
+    });
+  };
 
-      if (result.aiReady && result.data?.reply) {
-        addMessagesToConversation(targetConvId, [
-          {
-            id: `msg-ai-${Date.now()}`,
-            role: "assistant",
-            content: result.data.reply,
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-      } else {
-        addMessagesToConversation(targetConvId, [
-          {
-            id: `msg-sys-${Date.now()}`,
-            role: "system",
-            statusCode: result.statusCode,
-            content: result.notice,
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-      }
-    } catch (err) {
-      setChatError(err?.message || "Unexpected error while sending message.");
-    } finally {
-      setSending(false);
-    }
+  const handleRetry = async () => {
+    if (!lastFailedPayload || sending) return;
+    await submitToBackend(lastFailedPayload);
   };
 
   const handleKeyDown = (event) => {
@@ -233,7 +274,11 @@ export function AIAssistantPage() {
                   <button
                     key={conv.id}
                     type="button"
-                    onClick={() => setActiveConversationId(conv.id)}
+                    onClick={() => {
+                      setChatError(null);
+                      setLastFailedPayload(null);
+                      setActiveConversationId(conv.id);
+                    }}
                     className={`w-full rounded-xl p-3 text-left transition cursor-pointer ${
                       isSelected
                         ? "bg-emerald-700 text-white shadow-sm dark:bg-emerald-600"
@@ -303,12 +348,31 @@ export function AIAssistantPage() {
                     healthLoading
                       ? "Checking Backend..."
                       : health?.status === "ok"
-                      ? "Phase 1 API Connected"
+                      ? "Backend Connected"
                       : "Backend Offline"
                   }
                   variant={healthLoading ? "neutral" : health?.status === "ok" ? "success" : "error"}
                 />
-                <StatusBadge label="OpenAI Engine: Pending Phase 3" variant="warning" />
+                <StatusBadge
+                  label={
+                    aiStatusLoading
+                      ? "Checking AI..."
+                      : aiStatus?.ready
+                      ? `AI Ready (${aiStatus.model})`
+                      : health?.status === "ok"
+                      ? "AI Key Missing"
+                      : "AI Unavailable"
+                  }
+                  variant={
+                    aiStatusLoading
+                      ? "neutral"
+                      : aiStatus?.ready
+                      ? "success"
+                      : health?.status === "ok"
+                      ? "warning"
+                      : "error"
+                  }
+                />
               </div>
             </div>
           </div>
@@ -325,7 +389,11 @@ export function AIAssistantPage() {
             {activeConversation && messages.length > 0 && (
               <button
                 type="button"
-                onClick={() => clearConversation(activeConversation.id)}
+                onClick={() => {
+                  setChatError(null);
+                  setLastFailedPayload(null);
+                  clearConversation(activeConversation.id);
+                }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/20 px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -335,26 +403,27 @@ export function AIAssistantPage() {
           </div>
         </div>
 
-        {/* Honest Phase 3 Connection Status Notice */}
-        <div className="border-b border-amber-500/20 bg-amber-50/80 px-4 py-2 text-xs text-amber-950 dark:border-amber-400/15 dark:bg-amber-950/30 dark:text-amber-200 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              <strong>AI Status:</strong>{" "}
-              {health?.status === "ok"
-                ? "Backend connected, but live OpenAI responses & vision analysis will be integrated in Phase 3. Messages sent now are saved locally without fake AI replies."
-                : "Backend is currently offline. Re-check backend health or wait for Phase 3 OpenAI integration."}
-            </span>
-            {health?.status !== "ok" && (
+        {/* Live AI Status Banner when AI is not ready or backend is offline */}
+        {(!healthLoading && health?.status !== "ok") || (!aiStatusLoading && health?.status === "ok" && !aiStatus?.ready) ? (
+          <div className="border-b border-amber-500/20 bg-amber-50/80 px-4 py-2 text-xs text-amber-950 dark:border-amber-400/15 dark:bg-amber-950/30 dark:text-amber-200 sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>AI Service Notice:</strong>{" "}
+                {health?.status !== "ok"
+                  ? "FastAPI backend is currently offline. Start the backend server to connect with the AI Pest Information Assistant."
+                  : aiStatus?.message ||
+                    "Active AI provider API key is not configured on the backend. Add it to backend/.env to enable live AI responses."}
+              </span>
               <button
                 type="button"
                 onClick={checkBackendHealth}
                 className="font-semibold underline cursor-pointer"
               >
-                Retry Health Check
+                Re-check Status
               </button>
-            )}
+            </div>
           </div>
-        </div>
+        ) : null}
 
         {/* Message Feed */}
         <div className="flex-1 overflow-y-auto px-4 py-5 space-y-4 sm:px-6">
@@ -365,11 +434,11 @@ export function AIAssistantPage() {
               </div>
               <div>
                 <h3 className="text-lg font-bold text-emerald-950 dark:text-emerald-50">
-                  Start an Educational Pest Inquiry
+                  Ask the AI Pest Information Assistant
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-emerald-900/70 dark:text-emerald-200/70">
-                  Select a suggested question below, type a crop symptom, or attach a crop photo
-                  to preview the workflow. Live OpenAI analysis connects in Phase 3.
+                  Ask about crop pests, plant symptoms, Integrated Pest Management (IPM), or
+                  general agricultural concepts. Multi-turn follow-up questions are supported.
                 </p>
               </div>
 
@@ -378,8 +447,9 @@ export function AIAssistantPage() {
                   <button
                     key={q}
                     type="button"
+                    disabled={sending}
                     onClick={() => handleSend(q)}
-                    className="rounded-xl border border-emerald-900/10 bg-emerald-50/50 px-3.5 py-2.5 text-xs font-medium text-emerald-900 transition hover:border-emerald-600/35 hover:bg-emerald-100/60 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-100 dark:hover:border-emerald-400/40 cursor-pointer"
+                    className="rounded-xl border border-emerald-900/10 bg-emerald-50/50 px-3.5 py-2.5 text-xs font-medium text-emerald-900 transition hover:border-emerald-600/35 hover:bg-emerald-100/60 disabled:opacity-60 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-100 dark:hover:border-emerald-400/40 cursor-pointer"
                   >
                     {q}
                   </button>
@@ -453,6 +523,7 @@ export function AIAssistantPage() {
                             hour: "2-digit",
                             minute: "2-digit",
                           })}
+                          {msg.model ? ` • ${msg.model}` : ""}
                         </span>
                       )}
 
@@ -493,9 +564,13 @@ export function AIAssistantPage() {
               <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-700 text-white">
                 <Bot className="h-4 w-4" />
               </div>
-              <div className="inline-flex items-center gap-2 rounded-2xl border border-emerald-900/10 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-200">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
-                Checking AI endpoint readiness...
+              <div className="inline-flex items-center gap-2.5 rounded-2xl border border-emerald-900/10 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-200">
+                <span className="flex items-center gap-1" aria-hidden="true">
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-600 dark:bg-emerald-400 [animation-delay:-0.2s]" />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-600 dark:bg-emerald-400 [animation-delay:-0.1s]" />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-600 dark:bg-emerald-400" />
+                </span>
+                <span>AI Pest Assistant is preparing your answer...</span>
               </div>
             </div>
           )}
@@ -515,7 +590,7 @@ export function AIAssistantPage() {
                 type="button"
                 onClick={() => handleSend(q)}
                 disabled={sending}
-                className="shrink-0 rounded-full border border-emerald-900/10 bg-white px-3 py-1 text-[11px] font-medium text-emerald-900 transition hover:border-emerald-600/35 hover:bg-emerald-50 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-100 cursor-pointer"
+                className="shrink-0 rounded-full border border-emerald-900/10 bg-white px-3 py-1 text-[11px] font-medium text-emerald-900 transition hover:border-emerald-600/35 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-100 cursor-pointer"
               >
                 {q}
               </button>
@@ -526,11 +601,35 @@ export function AIAssistantPage() {
         {/* Composer Area */}
         <div className="border-t border-emerald-900/10 bg-white p-3 dark:border-emerald-500/15 dark:bg-[#101d16] sm:p-4">
           {chatError && (
-            <div className="mb-2 flex items-center justify-between rounded-xl border border-rose-500/30 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
-              <span>{chatError}</span>
-              <button type="button" onClick={() => setChatError(null)} className="cursor-pointer">
-                <X className="h-3.5 w-3.5" />
-              </button>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{chatError}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {lastFailedPayload && (
+                  <button
+                    type="button"
+                    onClick={handleRetry}
+                    disabled={sending}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatError(null);
+                    setLastFailedPayload(null);
+                  }}
+                  aria-label="Dismiss error"
+                  className="cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -586,8 +685,8 @@ export function AIAssistantPage() {
               onKeyDown={handleKeyDown}
               placeholder={
                 preferences.enterToSend
-                  ? "Describe crop symptoms or ask a pest question (Enter to send, Shift+Enter for newline)..."
-                  : "Describe crop symptoms or ask a pest question..."
+                  ? "Ask about crop pests, symptoms, or IPM (Enter to send, Shift+Enter for newline)..."
+                  : "Ask about crop pests, symptoms, or IPM..."
               }
               className="max-h-32 min-h-[44px] flex-1 resize-none rounded-xl border border-emerald-900/15 bg-emerald-50/40 px-3.5 py-2.5 text-sm text-emerald-950 placeholder:text-emerald-900/45 focus:border-emerald-600 focus:outline-none dark:border-emerald-500/20 dark:bg-[#0b1610] dark:text-emerald-50 dark:placeholder:text-emerald-200/40"
             />

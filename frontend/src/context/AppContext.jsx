@@ -1,5 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { fetchHealthStatus } from "../services/healthService";
+import {
+  clearBackendConversation,
+  fetchAiStatus,
+} from "../services/chatService";
 import { getFrontendSupabaseStatus } from "../services/supabaseClient";
 
 const STORAGE_KEYS = {
@@ -50,7 +54,7 @@ function createInitialDemoConversations() {
           role: "assistant",
           isDemoSample: true,
           content:
-            "[Sample Educational Preview — Live OpenAI responses connect in Phase 3]\n\nHoles in tomato leaves are commonly associated with chewing pests such as caterpillars (including tomato fruit borer larvae in early stages), flea beetles, or leaf-eating beetles.\n\nHelpful scouting steps:\n• Inspect the undersides of leaves for small green caterpillars or dark frass pellets.\n• Check whether feeding appears as tiny 'shot holes' (typical of flea beetles) or larger irregular chewed edges (typical of caterpillars).\n• Avoid broad-spectrum chemical sprays before confirming the cause—consult a qualified local agricultural extension officer for field verification and treatment decisions.",
+            "[Sample Educational Preview]\n\nHoles in tomato leaves are commonly associated with chewing pests such as caterpillars (including tomato fruit borer larvae in early stages), flea beetles, or leaf-eating beetles.\n\nHelpful scouting steps:\n• Inspect the undersides of leaves for small green caterpillars or dark frass pellets.\n• Check whether feeding appears as tiny 'shot holes' (typical of flea beetles) or larger irregular chewed edges (typical of caterpillars).\n• Avoid broad-spectrum chemical sprays before confirming the cause—consult a qualified local agricultural extension officer for field verification and treatment decisions.",
           timestamp: oneHourAgo,
         },
       ],
@@ -73,7 +77,7 @@ function createInitialDemoConversations() {
           role: "assistant",
           isDemoSample: true,
           content:
-            "[Sample Educational Preview — Live OpenAI responses connect in Phase 3]\n\nAphids are tiny (1–3 mm), soft-bodied pear-shaped insects that cluster on tender shoot tips and leaf undersides. They may be green, yellow, or dark brown.\n\nCommon indicators:\n• Curled or puckered young leaves\n• Clear sticky honeydew on leaves or black sooty mold\n• Ants climbing stems to harvest honeydew\n\nIntegrated Pest Management (IPM) encourages checking for natural predators like ladybird beetles first and consulting a qualified agronomist before choosing any intervention.",
+            "[Sample Educational Preview]\n\nAphids are tiny (1–3 mm), soft-bodied pear-shaped insects that cluster on tender shoot tips and leaf undersides. They may be green, yellow, or dark brown.\n\nCommon indicators:\n• Curled or puckered young leaves\n• Clear sticky honeydew on leaves or black sooty mold\n• Ants climbing stems to harvest honeydew\n\nIntegrated Pest Management (IPM) encourages checking for natural predators like ladybird beetles first and consulting a qualified agronomist before choosing any intervention.",
           timestamp: yesterday,
         },
       ],
@@ -99,26 +103,36 @@ export function AppProvider({ children }) {
   const [selectedCropId, setSelectedCropId] = useState("rice");
   const [prefilledPrompt, setPrefilledPrompt] = useState("");
 
-  // Phase 1 live backend health state
+  // Live backend health & AI status
   const [health, setHealth] = useState(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [healthError, setHealthError] = useState(null);
   const [lastCheckedAt, setLastCheckedAt] = useState(null);
 
+  const [aiStatus, setAiStatus] = useState(null);
+  const [aiStatusLoading, setAiStatusLoading] = useState(true);
+
   const frontendSupabase = useMemo(() => getFrontendSupabaseStatus(), []);
 
   const checkBackendHealth = useCallback(async () => {
     setHealthLoading(true);
+    setAiStatusLoading(true);
     setHealthError(null);
     try {
-      const data = await fetchHealthStatus();
-      setHealth(data);
+      const [healthData, aiData] = await Promise.all([
+        fetchHealthStatus(),
+        fetchAiStatus().catch(() => null),
+      ]);
+      setHealth(healthData);
+      setAiStatus(aiData);
       setLastCheckedAt(new Date().toLocaleTimeString());
     } catch (err) {
       setHealth(null);
+      setAiStatus(null);
       setHealthError(err?.message || "Failed to connect to backend health endpoint.");
     } finally {
       setHealthLoading(false);
+      setAiStatusLoading(false);
     }
   }, []);
 
@@ -231,6 +245,7 @@ export function AppProvider({ children }) {
         conv.id === convId ? { ...conv, updatedAt: now, messages: [] } : conv
       )
     );
+    clearBackendConversation(convId).catch(() => {});
   }, []);
 
   const deleteConversation = useCallback(
@@ -242,6 +257,7 @@ export function AppProvider({ children }) {
         }
         return filtered;
       });
+      clearBackendConversation(convId).catch(() => {});
     },
     [activeConversationId]
   );
@@ -278,11 +294,15 @@ export function AppProvider({ children }) {
         type: health?.status === "ok" ? "success" : "warning",
       },
       {
-        id: "notif-phase3-ai",
-        title: "Phase 3 OpenAI Integration Pending",
-        description:
-          "Chatbot composer, history, and image preview are ready. Live AI replies connect in Phase 3.",
-        type: "info",
+        id: "notif-ai-status",
+        title: aiStatus?.ready
+          ? `${aiStatus.provider === "gemini" ? "Gemini" : "OpenAI"} AI Assistant Ready`
+          : "AI Provider Key Required on Backend",
+        description: aiStatus?.ready
+          ? `Connected to ${aiStatus.provider} model ${aiStatus.model} via FastAPI.`
+          : aiStatus?.message ||
+            "Configure GEMINI_API_KEY or OPENAI_API_KEY in backend/.env to enable live AI pest guidance.",
+        type: aiStatus?.ready ? "success" : "warning",
       },
       {
         id: "notif-ipm-reminder",
@@ -293,7 +313,7 @@ export function AppProvider({ children }) {
       },
     ];
     return items.map((n) => ({ ...n, read: readNotifications.includes(n.id) }));
-  }, [health, healthError, readNotifications]);
+  }, [health, healthError, aiStatus, readNotifications]);
 
   const markAllNotificationsRead = useCallback(() => {
     setReadNotifications(notifications.map((n) => n.id));
@@ -314,6 +334,8 @@ export function AppProvider({ children }) {
       healthError,
       lastCheckedAt,
       checkBackendHealth,
+      aiStatus,
+      aiStatusLoading,
       frontendSupabase,
       profile,
       setProfile,
@@ -343,6 +365,8 @@ export function AppProvider({ children }) {
       healthError,
       lastCheckedAt,
       checkBackendHealth,
+      aiStatus,
+      aiStatusLoading,
       frontendSupabase,
       profile,
       preferences,

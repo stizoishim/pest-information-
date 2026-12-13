@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes.chat import router as chat_router
 from app.api.routes.health import router as health_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
@@ -13,7 +14,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
-        description="Modular backend foundation for AI Pest Information Assistant.",
+        description="Modular backend for AI Pest Information Assistant.",
     )
 
     app.add_middleware(
@@ -27,6 +28,7 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
 
     app.include_router(health_router, prefix="/api")
+    app.include_router(chat_router, prefix="/api")
 
     @app.get("/", tags=["Root"])
     async def root() -> dict[str, str]:
@@ -34,6 +36,7 @@ def create_app() -> FastAPI:
             "service": settings.app_name,
             "version": settings.app_version,
             "health_endpoint": "/api/health",
+            "ai_status_endpoint": "/api/ai/status",
         }
 
     return app
