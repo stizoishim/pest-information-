@@ -1,5 +1,10 @@
 import { env } from "../config/env.js";
-import { ensureClientToken, refreshClientToken } from "./clientAuth.js";
+import {
+  ensureClientToken,
+  getActiveUserSessionToken,
+  refreshClientToken,
+  tryRefreshUserSessionToken,
+} from "./clientAuth.js";
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = "network_error", details = null } = {}) {
@@ -67,23 +72,53 @@ async function executeFetch(url, options, token) {
 export async function apiRequest(path, options = {}) {
   const url = `${env.apiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
   const requiresAuth = Boolean(options.requiresAuth);
+  const requiresUserAuth = Boolean(options.requiresUserAuth);
 
   let token = null;
-  if (requiresAuth) {
-    token = await ensureClientToken(false);
+  let usingUserJwt = false;
+
+  if (requiresUserAuth) {
+    token = getActiveUserSessionToken();
+    usingUserJwt = true;
+    if (!token) {
+      throw new ApiError("Sign in to your account to access this feature.", {
+        status: 401,
+        code: "account_auth_required",
+      });
+    }
+  } else if (requiresAuth) {
+    const userToken = getActiveUserSessionToken();
+    if (userToken) {
+      token = userToken;
+      usingUserJwt = true;
+    } else {
+      token = await ensureClientToken(false);
+    }
   }
 
   try {
     return await executeFetch(url, options, token);
   } catch (err) {
     if (
-      requiresAuth &&
+      (requiresAuth || requiresUserAuth) &&
       err instanceof ApiError &&
       err.status === 401 &&
       !options._retriedAuth
     ) {
-      const freshToken = await refreshClientToken(token || "");
-      return executeFetch(url, { ...options, _retriedAuth: true }, freshToken);
+      if (usingUserJwt) {
+        const refreshedUserToken = await tryRefreshUserSessionToken();
+        if (refreshedUserToken) {
+          return executeFetch(
+            url,
+            { ...options, _retriedAuth: true },
+            refreshedUserToken
+          );
+        }
+        // Never fall back to an anonymous guest token for an authenticated user request
+        throw err;
+      }
+      const freshGuestToken = await refreshClientToken(token || "");
+      return executeFetch(url, { ...options, _retriedAuth: true }, freshGuestToken);
     }
     throw err;
   }

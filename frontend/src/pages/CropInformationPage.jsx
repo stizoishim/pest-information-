@@ -30,16 +30,16 @@ export function CropInformationPage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">
-      {/* Demonstration Data Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 dark:border-amber-400/20 dark:bg-amber-950/30 dark:text-amber-200">
+      {/* Curated Crop Reference Notice */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950 dark:border-emerald-400/20 dark:bg-emerald-950/30 dark:text-emerald-200">
         <div className="flex items-center gap-2">
-          <Database className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+          <Database className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
           <span>
-            <strong>Demonstration Crop Guides:</strong> Sample crop and IPM scouting summaries
-            shown until the verified database is integrated in Phase 4.
+            <strong>Curated Crop Guides:</strong> Crop-specific scouting checkpoints, common pests,
+            and preventive IPM practices for major agricultural crops.
           </span>
         </div>
-        <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold">
+        <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold">
           8 Crop Categories
         </span>
       </div>
@@ -77,8 +77,8 @@ export function CropInformationPage() {
                   <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
                     {activeCrop.season}
                   </span>
-                  <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                    Demo Content
+                  <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                    Crop Guide
                   </span>
                 </div>
                 <h2 className="mt-1 text-2xl font-bold text-emerald-950 dark:text-emerald-50">

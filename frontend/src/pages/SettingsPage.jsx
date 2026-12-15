@@ -17,7 +17,14 @@ const LANGUAGES = VOICE_LANGUAGES.map((l) => l.promptLanguage);
 
 export function SettingsPage() {
   const { theme, setTheme } = useTheme();
-  const { profile, setProfile, preferences, setPreferences } = useApp();
+  const {
+    authUser,
+    profile,
+    setProfile,
+    preferences,
+    setPreferences,
+    navigateTo,
+  } = useApp();
 
   const [savedBanner, setSavedBanner] = useState(false);
 
@@ -106,11 +113,30 @@ export function SettingsPage() {
 
       {/* User Profile */}
       <section className="rounded-2xl border border-emerald-900/10 bg-white p-6 shadow-sm dark:border-emerald-500/15 dark:bg-[#101c16]">
-        <div className="flex items-center gap-2">
-          <User className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
-          <h2 className="text-base font-bold text-emerald-950 dark:text-emerald-50">
-            Farmer Profile (Local Session)
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <User className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+            <h2 className="text-base font-bold text-emerald-950 dark:text-emerald-50">
+              {authUser ? "Account Profile" : "Guest Profile (This Device)"}
+            </h2>
+          </div>
+          {authUser ? (
+            <button
+              type="button"
+              onClick={() => navigateTo("account")}
+              className="rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600 cursor-pointer"
+            >
+              Manage Account &amp; Password
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigateTo("login")}
+              className="rounded-xl border border-emerald-700/25 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-400/25 dark:text-emerald-200 cursor-pointer"
+            >
+              Sign In to Sync Account
+            </button>
+          )}
         </div>
 
         <div className="mt-4 grid gap-4 sm:grid-cols-3">

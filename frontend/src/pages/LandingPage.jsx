@@ -29,7 +29,7 @@ const FEATURES = [
     icon: Camera,
     title: "Image-Based Pest Analysis",
     description:
-      "Upload leaf or stem damage photos directly into the chat workspace for AI-assisted visual inspection (connecting in Phase 3).",
+      "Upload leaf or stem damage photos directly into the chat workspace for structured AI visual observations and IPM guidance.",
     target: "assistant",
   },
   {
@@ -77,7 +77,7 @@ const STEPS = [
 
 export function LandingPage() {
   const { theme, toggleTheme } = useTheme();
-  const { navigateTo, health, healthLoading } = useApp();
+  const { navigateTo, health, healthLoading, authUser } = useApp();
 
   return (
     <div className="min-h-screen bg-[#f6faf7] text-[#10261b] dark:bg-[#08120d] dark:text-[#e9f5ee] transition-colors duration-200">
@@ -125,6 +125,14 @@ export function LandingPage() {
               className="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-900/10 bg-white text-emerald-900 transition hover:bg-emerald-50 dark:border-emerald-500/20 dark:bg-[#13221a] dark:text-emerald-200 dark:hover:bg-emerald-900/40 cursor-pointer"
             >
               {theme === "dark" ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateTo(authUser ? "account" : "login")}
+              className="rounded-xl border border-emerald-700/25 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50 dark:border-emerald-400/25 dark:text-emerald-200 dark:hover:bg-emerald-900/40 cursor-pointer"
+            >
+              {authUser ? "Account" : "Sign In"}
             </button>
 
             <button
@@ -222,8 +230,8 @@ export function LandingPage() {
               />
               <div className="mt-2 grid grid-cols-3 gap-2 rounded-2xl bg-emerald-50/80 p-3 text-center dark:bg-emerald-950/60">
                 <div>
-                  <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">10+ Demo</p>
-                  <p className="text-[11px] text-emerald-800/70 dark:text-emerald-300/70">Pest Profiles</p>
+                  <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">Pest Library</p>
+                  <p className="text-[11px] text-emerald-800/70 dark:text-emerald-300/70">Curated Profiles</p>
                 </div>
                 <div>
                   <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">8 Crops</p>

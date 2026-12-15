@@ -1,21 +1,43 @@
 import base64
+from dataclasses import dataclass
 import hashlib
 import hmac
 import json
 import logging
 import secrets
 import time
+from typing import Literal, Optional
 import uuid
 
 from fastapi import Depends, Request
+import httpx
+from starlette.concurrency import run_in_threadpool
+try:
+    from supabase_auth.errors import AuthApiError, AuthRetryableError, AuthUnknownError
+except ImportError:  # pragma: no cover - fallback if auth error submodule differs
+    AuthApiError = ()  # type: ignore[assignment,misc]
+    AuthRetryableError = ()  # type: ignore[assignment,misc]
+    AuthUnknownError = ()  # type: ignore[assignment,misc]
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
+from app.core.rate_limiter import chat_rate_limiter, resolve_client_ip
+from app.services.supabase_client import get_supabase_client
 
 logger = logging.getLogger(__name__)
 
 _EPHEMERAL_DEV_SECRET = secrets.token_urlsafe(48)
 _WARNED_EPHEMERAL = False
+
+
+@dataclass(frozen=True)
+class AuthenticatedActor:
+    """Verified caller identity: either an authenticated Supabase user or an anonymous guest client."""
+
+    kind: Literal["user", "client"]
+    id: str
+    email: Optional[str] = None
+    email_verified: bool = False
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -131,15 +153,121 @@ def verify_client_token(token: str, settings: Settings) -> str:
     return client_id
 
 
-async def get_authenticated_client_id(
-    request: Request,
-    settings: Settings = Depends(get_settings),
-) -> str:
-    """FastAPI dependency extracting and validating Bearer client token from Authorization header."""
+def _precheck_jwt_format_and_expiry(token: str) -> None:
+    """Reject structurally malformed or expired JWTs locally as an optimization only.
+
+    Claims decoded here are NEVER trusted for identity; Supabase Auth verifies the
+    signature, issuer, audience, and revocation state on the server.
+    """
+    parts = token.split(".")
+    if len(parts) != 3 or any(not p for p in parts):
+        raise AppError(
+            message="Invalid authorization token format.",
+            status_code=401,
+            code="invalid_client_token",
+        )
+    try:
+        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+    except Exception:
+        # Preserve backwards compatibility for test doubles that pass synthetic 3-part tokens
+        # while still rejecting empty/whitespace segments above.
+        return
+
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        raise AppError(
+            message="Invalid authorization token format.",
+            status_code=401,
+            code="invalid_auth_token",
+        )
+    exp = payload.get("exp")
+    if isinstance(exp, (int, float)) and exp < int(time.time()):
+        raise AppError(
+            message="Your session has expired. Please sign in again.",
+            status_code=401,
+            code="invalid_auth_token",
+        )
+
+
+async def verify_supabase_user_token(
+    token: str, settings: Settings
+) -> AuthenticatedActor:
+    """Validate a Supabase Auth JWT on the backend and return the verified user identity."""
+    sb = get_supabase_client(settings)
+    if sb is None:
+        raise AppError(
+            message="User authentication service is unavailable right now.",
+            status_code=503,
+            code="auth_service_unavailable",
+        )
+
+    try:
+        user_resp = await run_in_threadpool(sb.auth.get_user, token)
+    except (httpx.HTTPError, ConnectionError, TimeoutError, OSError, AuthRetryableError, AuthUnknownError) as exc:
+        logger.warning("Supabase Auth verification upstream unavailable: %s", type(exc).__name__)
+        raise AppError(
+            message="Authentication service is temporarily unavailable. Please try again.",
+            status_code=503,
+            code="auth_service_unavailable",
+        ) from exc
+    except AuthApiError as exc:
+        status = getattr(exc, "status", None)
+        if isinstance(status, int) and (status >= 500 or status == 429):
+            logger.warning("Supabase Auth upstream error status=%s", status)
+            raise AppError(
+                message="Authentication service is temporarily unavailable. Please try again.",
+                status_code=503,
+                code="auth_service_unavailable",
+            ) from exc
+        logger.info("Supabase Auth token rejected: status=%s", status)
+        raise AppError(
+            message="Your session is invalid or has expired. Please sign in again.",
+            status_code=401,
+            code="invalid_auth_token",
+        ) from exc
+    except Exception as exc:
+        logger.info("Supabase Auth token rejected: %s", type(exc).__name__)
+        raise AppError(
+            message="Your session is invalid or has expired. Please sign in again.",
+            status_code=401,
+            code="invalid_auth_token",
+        ) from exc
+
+    user = getattr(user_resp, "user", None) if user_resp is not None else None
+    user_id = getattr(user, "id", None) if user is not None else None
+    if not user_id:
+        raise AppError(
+            message="Your session is invalid or has expired. Please sign in again.",
+            status_code=401,
+            code="invalid_auth_token",
+        )
+
+    try:
+        normalized_uid = str(uuid.UUID(str(user_id)))
+    except Exception as exc:
+        raise AppError(
+            message="Authenticated user identity is invalid.",
+            status_code=401,
+            code="invalid_auth_token",
+        ) from exc
+
+    email = getattr(user, "email", None)
+    email_verified = bool(
+        getattr(user, "email_confirmed_at", None) or getattr(user, "confirmed_at", None)
+    )
+    return AuthenticatedActor(
+        kind="user",
+        id=normalized_uid,
+        email=email,
+        email_verified=email_verified,
+    )
+
+
+def _extract_bearer_token(request: Request) -> str:
     auth_header = (request.headers.get("Authorization") or "").strip()
     if not auth_header:
         raise AppError(
-            message="Missing Authorization header. Obtain an anonymous session token first.",
+            message="Missing Authorization header. Sign in or obtain a guest session token first.",
             status_code=401,
             code="missing_client_token",
         )
@@ -151,5 +279,48 @@ async def get_authenticated_client_id(
             status_code=401,
             code="invalid_client_token",
         )
+    return token.strip()
 
-    return verify_client_token(token.strip(), settings)
+
+async def get_authenticated_client_id(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> str:
+    """FastAPI dependency strictly requiring a signed anonymous guest client token."""
+    token = _extract_bearer_token(request)
+    return verify_client_token(token, settings)
+
+
+async def get_current_actor(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> AuthenticatedActor:
+    """Validate either a signed anonymous guest token (v1.*) or a Supabase user JWT."""
+    token = _extract_bearer_token(request)
+    if token.startswith("v1."):
+        client_id = verify_client_token(token, settings)
+        return AuthenticatedActor(kind="client", id=client_id)
+
+    _precheck_jwt_format_and_expiry(token)
+
+    client_ip = resolve_client_ip(request, settings)
+    chat_rate_limiter.check_rate_limit(
+        key=f"auth_verify:{client_ip}",
+        max_requests=120,
+        window_seconds=60,
+        max_tracked_keys=settings.rate_limit_max_tracked_keys,
+    )
+    return await verify_supabase_user_token(token, settings)
+
+
+async def get_authenticated_user(
+    actor: AuthenticatedActor = Depends(get_current_actor),
+) -> AuthenticatedActor:
+    """FastAPI dependency requiring an authenticated Supabase user account."""
+    if actor.kind != "user":
+        raise AppError(
+            message="Sign in to a registered account to access this resource.",
+            status_code=401,
+            code="account_auth_required",
+        )
+    return actor

@@ -15,7 +15,23 @@ import {
   fetchConversationDetail,
   fetchConversations,
 } from "../services/chatService";
-import { getFrontendSupabaseStatus } from "../services/supabaseClient";
+import {
+  getFrontendSupabaseStatus,
+  getSupabaseClient,
+  isFrontendSupabaseConfigured,
+} from "../services/supabaseClient";
+import {
+  claimGuestConversations,
+  fetchAccountProfile,
+  signOutAccount,
+  updateAccountProfile,
+} from "../services/authService";
+import {
+  clearStoredClientToken,
+  getStoredClientToken,
+  registerUserTokenRefresher,
+  setActiveUserSessionToken,
+} from "../services/clientAuth";
 import {
   STORAGE_KEYS,
   cleanupLocalStorageOnStartup,
@@ -24,14 +40,19 @@ import {
   saveJsonToStorage,
 } from "../services/storageService";
 import {
+  buildUrlForRoute,
+  parseRouteFromLocation,
+} from "../config/navigation.js";
+import {
   appendUniqueMessages,
+  isFreshActorResponse,
   mapBackendDetailMessage,
   mergeServerConversations,
   preserveSessionImagePreviews,
 } from "../services/conversationSync";
 
 const DEFAULT_PROFILE = {
-  name: "Farmer Guest",
+  name: "Guest Grower",
   role: "Grower / Field Scout",
   location: "Not specified",
   primaryCrops: ["Rice", "Tomato", "Maize"],
@@ -140,9 +161,14 @@ cleanupLocalStorageOnStartup();
 const AppContext = createContext(null);
 
 export function AppProvider({ children }) {
-  const [activePage, setActivePage] = useState("landing");
-  const [selectedPestId, setSelectedPestId] = useState(null);
-  const [selectedCropId, setSelectedCropId] = useState("rice");
+  const initialRoute =
+    typeof window !== "undefined" && window.location
+      ? parseRouteFromLocation(window.location.pathname, window.location.search)
+      : { page: "landing", pestId: null, cropId: null };
+
+  const [activePage, setActivePage] = useState(initialRoute.page);
+  const [selectedPestId, setSelectedPestId] = useState(initialRoute.pestId);
+  const [selectedCropId, setSelectedCropId] = useState(initialRoute.cropId || "rice");
   const [prefilledPrompt, setPrefilledPrompt] = useState("");
 
   // Live backend health & AI status
@@ -153,6 +179,20 @@ export function AppProvider({ children }) {
 
   const [aiStatus, setAiStatus] = useState(null);
   const [aiStatusLoading, setAiStatusLoading] = useState(true);
+
+  // Supabase Auth session & account profile state
+  const accountConfigured = isFrontendSupabaseConfigured();
+  const [authSession, setAuthSession] = useState(null);
+  const [authUser, setAuthUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(accountConfigured);
+  const [accountProfileLoading, setAccountProfileLoading] = useState(false);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const hash = window.location?.hash || "";
+    const search = window.location?.search || "";
+    return hash.includes("type=recovery") || search.includes("type=recovery");
+  });
+  const [claimNotice, setClaimNotice] = useState("");
 
   // Persistent lightweight user profile & preferences
   const [profile, setProfile] = useState(() =>
@@ -188,19 +228,61 @@ export function AppProvider({ children }) {
   // Notification read state
   const [readNotifications, setReadNotifications] = useState([]);
 
-  // Sync guard refs
+  // Sync & session isolation guard refs
   const hydratingIdsRef = useRef(new Set());
   const failedHydrationIdsRef = useRef(new Set());
   const pendingCreatePromisesRef = useRef(new Map());
   const dismissedDemoIdsRef = useRef(new Set());
+  const claimingGuestRef = useRef(false);
+  const activeUserIdRef = useRef(null);
+  const authResolvedRef = useRef(!accountConfigured);
+  const backendHealthyRef = useRef(false);
+  const actorEpochRef = useRef(0);
+  const conversationsRequestSeqRef = useRef(0);
+  const passwordRecoveryRef = useRef(isPasswordRecovery);
+  const lastHydratedSessionRef = useRef("");
+
+  useEffect(() => {
+    passwordRecoveryRef.current = isPasswordRecovery;
+  }, [isPasswordRecovery]);
 
   const frontendSupabase = useMemo(() => getFrontendSupabaseStatus(), []);
+
+  const resetAuthClearedSessionState = useCallback(() => {
+    activeUserIdRef.current = null;
+    actorEpochRef.current += 1;
+    conversationsRequestSeqRef.current += 1;
+    hydratingIdsRef.current.clear();
+    failedHydrationIdsRef.current.clear();
+    lastHydratedSessionRef.current = "";
+    passwordRecoveryRef.current = false;
+
+    setActiveUserSessionToken("");
+    setAuthSession(null);
+    setAuthUser(null);
+    setIsPasswordRecovery(false);
+    setClaimNotice("");
+    setProfile(DEFAULT_PROFILE);
+    setConversations(createInitialDemoConversations());
+    setActiveConversationId("demo-conv-ipm");
+    setConsultationRequests([]);
+    setReadNotifications([]);
+    if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.removeItem(STORAGE_KEYS.conversations);
+        localStorage.removeItem(STORAGE_KEYS.consultations);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, []);
 
   const hydrateConversation = useCallback(async (convId, { force = false } = {}) => {
     if (!convId) return;
     if (hydratingIdsRef.current.has(convId)) return;
     if (!force && failedHydrationIdsRef.current.has(convId)) return;
 
+    const reqEpoch = actorEpochRef.current;
     hydratingIdsRef.current.add(convId);
     if (force) {
       failedHydrationIdsRef.current.delete(convId);
@@ -210,6 +292,9 @@ export function AppProvider({ children }) {
     setConversationsError(null);
     try {
       const detail = await fetchConversationDetail(convId);
+      if (reqEpoch !== actorEpochRef.current) {
+        return;
+      }
       const mappedMessages = (detail.messages || []).map(mapBackendDetailMessage);
       failedHydrationIdsRef.current.delete(convId);
       setConversations((prev) =>
@@ -233,6 +318,9 @@ export function AppProvider({ children }) {
         })
       );
     } catch (err) {
+      if (reqEpoch !== actorEpochRef.current) {
+        return;
+      }
       failedHydrationIdsRef.current.add(convId);
       setConversationsError(
         err?.message || "Failed to load conversation messages from database."
@@ -244,12 +332,38 @@ export function AppProvider({ children }) {
   }, []);
 
   const loadPersistedConversations = useCallback(async () => {
+    if (accountConfigured && !authResolvedRef.current) {
+      return;
+    }
+
+    const reqSeq = ++conversationsRequestSeqRef.current;
+    const reqEpoch = actorEpochRef.current;
+    const reqActorKey = activeUserIdRef.current
+      ? `user:${activeUserIdRef.current}`
+      : "guest";
+
     setConversationsLoading(true);
     setConversationsError(null);
     failedHydrationIdsRef.current.clear();
 
     try {
       const data = await fetchConversations();
+      const currentActorKey = activeUserIdRef.current
+        ? `user:${activeUserIdRef.current}`
+        : "guest";
+      if (
+        !isFreshActorResponse({
+          requestSeq: reqSeq,
+          currentSeq: conversationsRequestSeqRef.current,
+          requestEpoch: reqEpoch,
+          currentEpoch: actorEpochRef.current,
+          requestActorKey: reqActorKey,
+          currentActorKey,
+        })
+      ) {
+        return;
+      }
+
       const serverItems = data?.conversations || [];
 
       setConversations((prev) =>
@@ -266,13 +380,30 @@ export function AppProvider({ children }) {
         });
       }
     } catch (err) {
+      const currentActorKey = activeUserIdRef.current
+        ? `user:${activeUserIdRef.current}`
+        : "guest";
+      if (
+        !isFreshActorResponse({
+          requestSeq: reqSeq,
+          currentSeq: conversationsRequestSeqRef.current,
+          requestEpoch: reqEpoch,
+          currentEpoch: actorEpochRef.current,
+          requestActorKey: reqActorKey,
+          currentActorKey,
+        })
+      ) {
+        return;
+      }
       setConversationsError(
         err?.message || "Unable to load persisted conversation history from the backend."
       );
     } finally {
-      setConversationsLoading(false);
+      if (reqSeq === conversationsRequestSeqRef.current) {
+        setConversationsLoading(false);
+      }
     }
-  }, []);
+  }, [accountConfigured]);
 
   const checkBackendHealth = useCallback(async () => {
     setHealthLoading(true);
@@ -286,10 +417,13 @@ export function AppProvider({ children }) {
       setHealth(healthData);
       setAiStatus(aiData);
       setLastCheckedAt(new Date().toLocaleTimeString());
-      if (healthData?.status === "ok") {
+      const isOk = healthData?.status === "ok";
+      backendHealthyRef.current = isOk;
+      if (isOk && authResolvedRef.current && !activeUserIdRef.current) {
         await loadPersistedConversations();
       }
     } catch (err) {
+      backendHealthyRef.current = false;
       setHealth(null);
       setAiStatus(null);
       setHealthError(err?.message || "Failed to connect to backend health endpoint.");
@@ -302,6 +436,222 @@ export function AppProvider({ children }) {
   useEffect(() => {
     checkBackendHealth();
   }, [checkBackendHealth]);
+
+  const syncGuestChatsToAccount = useCallback(async () => {
+    const guestToken = getStoredClientToken();
+    if (!guestToken || claimingGuestRef.current) {
+      return { claimed_count: 0, conversation_ids: [], message: "No unclaimed guest session found." };
+    }
+    claimingGuestRef.current = true;
+    try {
+      const res = await claimGuestConversations(guestToken);
+      clearStoredClientToken();
+      if (res?.claimed_count > 0) {
+        setClaimNotice(
+          res.message ||
+            `Synced ${res.claimed_count} guest conversation(s) to your account.`
+        );
+      }
+      return res;
+    } finally {
+      claimingGuestRef.current = false;
+    }
+  }, []);
+
+  const loadAccountUserProfile = useCallback(async (sessionUser) => {
+    if (!sessionUser) return;
+    setAccountProfileLoading(true);
+    try {
+      const p = await fetchAccountProfile();
+      setProfile({
+        name: p.display_name || sessionUser.email?.split("@")[0] || "CropCare Grower",
+        role: p.role || "Grower / Field Scout",
+        location: p.location || "Not specified",
+        primaryCrops: Array.isArray(p.primary_crops)
+          ? p.primary_crops
+          : DEFAULT_PROFILE.primaryCrops,
+      });
+      if (p.preferred_language) {
+        setPreferences((prev) => ({
+          ...prev,
+          language: p.preferred_language,
+        }));
+      }
+    } catch {
+      setProfile((prev) => ({
+        ...prev,
+        name:
+          sessionUser.user_metadata?.display_name ||
+          sessionUser.email?.split("@")[0] ||
+          prev.name,
+      }));
+    } finally {
+      setAccountProfileLoading(false);
+    }
+  }, []);
+
+  const saveAccountProfile = useCallback(async (profilePayload) => {
+    const saved = await updateAccountProfile(profilePayload);
+    setProfile({
+      name: saved.display_name,
+      role: saved.role,
+      location: saved.location,
+      primaryCrops: saved.primary_crops || [],
+    });
+    if (saved.preferred_language) {
+      setPreferences((prev) => ({
+        ...prev,
+        language: saved.preferred_language,
+      }));
+    }
+    return saved;
+  }, []);
+
+  // Initialize & subscribe to Supabase Auth session state
+  useEffect(() => {
+    registerUserTokenRefresher(async () => {
+      const client = await getSupabaseClient();
+      if (!client) return "";
+      const { data } = await client.auth.refreshSession();
+      return data?.session?.access_token || "";
+    });
+
+    if (!accountConfigured) {
+      authResolvedRef.current = true;
+      setAuthLoading(false);
+      return undefined;
+    }
+
+    let mounted = true;
+    let subscription = null;
+    let initialResolved = false;
+
+    const handleSession = async (session, eventName = "") => {
+      if (!mounted) return;
+      const nextUser = session?.user || null;
+      const prevUserId = activeUserIdRef.current;
+      const nextUserId = nextUser?.id || null;
+      const actorChanged = prevUserId !== nextUserId;
+
+      if (actorChanged) {
+        actorEpochRef.current += 1;
+        conversationsRequestSeqRef.current += 1;
+        hydratingIdsRef.current.clear();
+        failedHydrationIdsRef.current.clear();
+      }
+
+      authResolvedRef.current = true;
+      activeUserIdRef.current = nextUserId;
+
+      setActiveUserSessionToken(session?.access_token || "");
+      setAuthSession(session || null);
+      setAuthUser(nextUser);
+      setAuthLoading(false);
+
+      if (eventName === "PASSWORD_RECOVERY") {
+        passwordRecoveryRef.current = true;
+        setIsPasswordRecovery(true);
+        setActivePage("resetPassword");
+      }
+
+      if (session?.access_token && nextUser) {
+        const isRecoveryFlow =
+          eventName === "PASSWORD_RECOVERY" || passwordRecoveryRef.current;
+
+        // Avoid repeating profile + conversation fetches on token refreshes or duplicate initial events
+        if (eventName === "TOKEN_REFRESHED" && !actorChanged) {
+          return;
+        }
+        const sessionMode = isRecoveryFlow ? "recovery" : "standard";
+        const sessionHydrationKey = `${nextUser.id}:${sessionMode}`;
+        if (
+          !actorChanged &&
+          (lastHydratedSessionRef.current === sessionHydrationKey ||
+            (eventName === "INITIAL_SESSION" &&
+              lastHydratedSessionRef.current === `${nextUser.id}:recovery`))
+        ) {
+          return;
+        }
+        lastHydratedSessionRef.current = sessionHydrationKey;
+
+        await loadAccountUserProfile(nextUser);
+        if (!isRecoveryFlow) {
+          try {
+            if (getStoredClientToken()) {
+              await syncGuestChatsToAccount();
+            }
+          } catch {
+            // User can retry manual sync from Account page if claim fails transiently
+          }
+        }
+        if (mounted) {
+          await loadPersistedConversations();
+        }
+      } else if (prevUserId && !nextUser) {
+        resetAuthClearedSessionState();
+        if (backendHealthyRef.current && mounted) {
+          await loadPersistedConversations();
+        }
+      } else if (!nextUser && eventName === "INITIAL_SESSION" && backendHealthyRef.current) {
+        await loadPersistedConversations();
+      }
+    };
+
+    (async () => {
+      try {
+        const client = await getSupabaseClient();
+        if (!client || !mounted) {
+          if (mounted) {
+            authResolvedRef.current = true;
+            setAuthLoading(false);
+          }
+          return;
+        }
+
+        // Register listener BEFORE getSession() so PASSWORD_RECOVERY / redirect events aren't missed
+        const { data: listenerData } = client.auth.onAuthStateChange((event, session) => {
+          if (event === "INITIAL_SESSION") {
+            if (initialResolved) return;
+            initialResolved = true;
+          }
+          handleSession(session || null, event);
+        });
+        subscription = listenerData?.subscription || null;
+
+        const { data } = await client.auth.getSession();
+        if (!initialResolved && mounted) {
+          initialResolved = true;
+          await handleSession(data?.session || null, "INITIAL_SESSION");
+        }
+      } catch {
+        if (mounted) {
+          authResolvedRef.current = true;
+          setAuthLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      mounted = false;
+      subscription?.unsubscribe?.();
+    };
+  }, [
+    accountConfigured,
+    loadAccountUserProfile,
+    loadPersistedConversations,
+    resetAuthClearedSessionState,
+    syncGuestChatsToAccount,
+  ]);
+
+  const logoutAccount = useCallback(async () => {
+    try {
+      await signOutAccount();
+    } catch {
+      // signOutAccount already performs local scope fallback; still reset React state cleanly
+    } finally {
+      resetAuthClearedSessionState();
+    }
+  }, [resetAuthClearedSessionState]);
 
   // Automatically hydrate selected persisted conversation when needed (with failure guard)
   useEffect(() => {
@@ -572,22 +922,74 @@ export function AppProvider({ children }) {
   const navigateTo = useCallback(
     (page, options = {}) => {
       if (options.pestId !== undefined) setSelectedPestId(options.pestId);
+      else if (page !== "pests") setSelectedPestId(null);
+
       if (options.cropId !== undefined) setSelectedCropId(options.cropId);
       if (options.conversationId !== undefined) {
         selectConversation(options.conversationId);
       }
       if (options.prompt !== undefined) setPrefilledPrompt(options.prompt);
       setActivePage(page);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+
+      if (typeof window !== "undefined" && window.history?.pushState && window.location) {
+        const nextUrl = buildUrlForRoute(page, {
+          pestId: options.pestId !== undefined ? options.pestId : undefined,
+          cropId: options.cropId !== undefined ? options.cropId : selectedCropId,
+        });
+        const currentUrl = `${window.location.pathname || "/"}${window.location.search || ""}`;
+        if (nextUrl !== currentUrl) {
+          const historyState = {
+            page,
+            pestId: options.pestId ?? null,
+            cropId: options.cropId ?? selectedCropId,
+          };
+          if (options.replace) {
+            window.history.replaceState(historyState, "", nextUrl);
+          } else {
+            window.history.pushState(historyState, "", nextUrl);
+          }
+        }
+      }
+
+      if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
     },
-    [selectConversation]
+    [selectConversation, selectedCropId]
   );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+      return undefined;
+    }
+
+    const handlePopState = (event) => {
+      const parsed =
+        window.location
+          ? parseRouteFromLocation(window.location.pathname, window.location.search)
+          : { page: "landing", pestId: null, cropId: null };
+      const nextPage = event?.state?.page || parsed.page;
+      const nextPestId =
+        event?.state?.pestId !== undefined ? event.state.pestId : parsed.pestId;
+      const nextCropId =
+        event?.state?.cropId !== undefined ? event.state.cropId : parsed.cropId;
+
+      setActivePage(nextPage);
+      setSelectedPestId(nextPestId ?? null);
+      if (nextCropId) {
+        setSelectedCropId(nextCropId);
+      }
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const submitConsultationRequest = useCallback((requestData) => {
     const entry = {
       id: `consult-${Date.now()}`,
       ...requestData,
-      status: "Saved Locally (Pending Directory Backend)",
+      status: "Saved Locally on Device",
       createdAt: new Date().toISOString(),
     };
     setConsultationRequests((prev) => [entry, ...prev]);
@@ -598,22 +1000,21 @@ export function AppProvider({ children }) {
     const items = [
       {
         id: "notif-backend-status",
-        title: health?.status === "ok" ? "FastAPI Backend Connected" : "Backend Offline",
+        title: health?.status === "ok" ? "Assistant Service Connected" : "Service Offline",
         description:
           health?.status === "ok"
-            ? `Health endpoint verified (${health.environment}).`
-            : healthError || "Start FastAPI backend to verify live API connectivity.",
+            ? "Live pest guidance and cloud chat history are available."
+            : healthError || "Unable to reach the assistant service right now.",
         type: health?.status === "ok" ? "success" : "warning",
       },
       {
         id: "notif-ai-status",
         title: aiStatus?.ready
-          ? `${aiStatus.provider === "gemini" ? "Gemini" : "OpenAI"} AI Assistant Ready`
-          : "AI Provider Key Required on Backend",
+          ? "AI Crop & Pest Engine Ready"
+          : "AI Service Temporarily Unavailable",
         description: aiStatus?.ready
-          ? `Connected to ${aiStatus.provider} model ${aiStatus.model} via FastAPI.`
-          : aiStatus?.message ||
-            "Configure GEMINI_API_KEY or OPENAI_API_KEY in backend/.env to enable live AI pest guidance.",
+          ? "Text questions, voice input, and crop photo analysis are ready."
+          : "AI responses are currently unavailable. Please try again shortly.",
         type: aiStatus?.ready ? "success" : "warning",
       },
       {
@@ -649,6 +1050,18 @@ export function AppProvider({ children }) {
       aiStatus,
       aiStatusLoading,
       frontendSupabase,
+      accountConfigured,
+      authSession,
+      authUser,
+      authLoading,
+      accountProfileLoading,
+      isPasswordRecovery,
+      setIsPasswordRecovery,
+      claimNotice,
+      setClaimNotice,
+      saveAccountProfile,
+      syncGuestChatsToAccount,
+      logoutAccount,
       profile,
       setProfile,
       preferences,
@@ -690,6 +1103,16 @@ export function AppProvider({ children }) {
       aiStatus,
       aiStatusLoading,
       frontendSupabase,
+      accountConfigured,
+      authSession,
+      authUser,
+      authLoading,
+      accountProfileLoading,
+      isPasswordRecovery,
+      claimNotice,
+      saveAccountProfile,
+      syncGuestChatsToAccount,
+      logoutAccount,
       profile,
       preferences,
       conversations,

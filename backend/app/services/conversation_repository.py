@@ -15,6 +15,8 @@ from app.services.supabase_client import get_supabase_client
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_PROFILE_CROPS = ["Rice", "Tomato", "Maize"]
+
 
 def _validate_uuid(conversation_id: str) -> str:
     try:
@@ -27,16 +29,25 @@ def _validate_uuid(conversation_id: str) -> str:
         ) from exc
 
 
+def _is_owned_by_actor(conv: Dict[str, Any], owner_id: str, owner_type: str) -> bool:
+    if owner_type == "user":
+        return conv.get("user_id") == owner_id
+    # Anonymous guest tokens may only access unclaimed conversations matching their client_id
+    return conv.get("user_id") is None and conv.get("client_id") == owner_id
+
+
 class ConversationRepository(ABC):
-    """Abstract persistence contract for conversations and messages."""
+    """Abstract persistence contract for conversations, messages, and user profiles."""
 
     @abstractmethod
-    async def list_conversations(self, client_id: str) -> List[Dict[str, Any]]:
-        """List conversations owned by client_id ordered by updated_at desc."""
+    async def list_conversations(
+        self, client_id: str, owner_type: str = "client"
+    ) -> List[Dict[str, Any]]:
+        """List conversations owned by the authenticated actor ordered by updated_at desc."""
 
     @abstractmethod
     async def get_conversation(
-        self, conversation_id: str, client_id: str
+        self, conversation_id: str, client_id: str, owner_type: str = "client"
     ) -> Dict[str, Any]:
         """Fetch conversation metadata + ordered messages, enforcing ownership."""
 
@@ -46,12 +57,17 @@ class ConversationRepository(ABC):
         client_id: str,
         title: str = "New Pest Inquiry",
         language: str = "English (India)",
+        owner_type: str = "client",
     ) -> Dict[str, Any]:
-        """Create a new conversation owned by client_id."""
+        """Create a new conversation owned by the authenticated actor."""
 
     @abstractmethod
     async def get_ai_history(
-        self, conversation_id: str, client_id: str, max_messages: int = 16
+        self,
+        conversation_id: str,
+        client_id: str,
+        max_messages: int = 16,
+        owner_type: str = "client",
     ) -> List[Dict[str, str]]:
         """Return bounded role/content history for AI context after ownership check."""
 
@@ -69,14 +85,33 @@ class ConversationRepository(ABC):
         structured_analysis: Optional[Dict[str, Any]] = None,
         image_filename: Optional[str] = None,
         language: Optional[str] = None,
+        owner_type: str = "client",
     ) -> int:
         """Persist user and assistant messages and return total message count."""
 
     @abstractmethod
     async def delete_conversation(
-        self, conversation_id: str, client_id: str
+        self, conversation_id: str, client_id: str, owner_type: str = "client"
     ) -> bool:
-        """Delete conversation owned by client_id (cascading messages)."""
+        """Delete conversation owned by the authenticated actor (cascading messages)."""
+
+    @abstractmethod
+    async def claim_anonymous_conversations(
+        self, client_id: str, user_id: str
+    ) -> List[str]:
+        """Assign unclaimed anonymous guest conversations for client_id to user_id."""
+
+    @abstractmethod
+    async def get_or_create_profile(
+        self, user_id: str, email: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Fetch or lazily initialize an authenticated user's profile."""
+
+    @abstractmethod
+    async def update_profile(
+        self, user_id: str, email: Optional[str], data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Update editable profile attributes for an authenticated user."""
 
 
 class SupabaseConversationRepository(ConversationRepository):
@@ -86,13 +121,13 @@ class SupabaseConversationRepository(ConversationRepository):
         self._client = client
 
     def _require_owned_conversation_sync(
-        self, conversation_id: str, client_id: str
+        self, conversation_id: str, owner_id: str, owner_type: str = "client"
     ) -> Dict[str, Any]:
         conv_uuid = _validate_uuid(conversation_id)
         try:
             resp = (
                 self._client.table("conversations")
-                .select("id,client_id,title,language,created_at,updated_at")
+                .select("id,client_id,user_id,title,language,created_at,updated_at")
                 .eq("id", conv_uuid)
                 .limit(1)
                 .execute()
@@ -114,7 +149,7 @@ class SupabaseConversationRepository(ConversationRepository):
             )
 
         conv = rows[0]
-        if conv.get("client_id") != client_id:
+        if not _is_owned_by_actor(conv, owner_id, owner_type):
             raise AppError(
                 message="You do not have permission to access this conversation.",
                 status_code=403,
@@ -122,17 +157,25 @@ class SupabaseConversationRepository(ConversationRepository):
             )
         return conv
 
-    def _list_conversations_sync(self, client_id: str) -> List[Dict[str, Any]]:
+    def _list_conversations_sync(
+        self, owner_id: str, owner_type: str = "client"
+    ) -> List[Dict[str, Any]]:
+        owner_col = "user_id" if owner_type == "user" else "client_id"
         try:
-            conv_resp = (
+            query = (
                 self._client.table("conversations")
-                .select("id,title,language,created_at,updated_at")
-                .eq("client_id", client_id)
-                .order("updated_at", desc=True)
-                .limit(100)
-                .execute()
+                .select("id,user_id,client_id,title,language,created_at,updated_at")
+                .eq(owner_col, owner_id)
             )
-            conversations = conv_resp.data or []
+            if owner_type == "client" and hasattr(query, "is_"):
+                query = query.is_("user_id", "null")
+            conv_resp = query.order("updated_at", desc=True).limit(100).execute()
+            raw_conversations = conv_resp.data or []
+            if owner_type == "client":
+                conversations = [c for c in raw_conversations if c.get("user_id") is None]
+            else:
+                conversations = raw_conversations
+
             if not conversations:
                 return []
 
@@ -174,9 +217,9 @@ class SupabaseConversationRepository(ConversationRepository):
         ]
 
     def _get_conversation_sync(
-        self, conversation_id: str, client_id: str
+        self, conversation_id: str, owner_id: str, owner_type: str = "client"
     ) -> Dict[str, Any]:
-        conv = self._require_owned_conversation_sync(conversation_id, client_id)
+        conv = self._require_owned_conversation_sync(conversation_id, owner_id, owner_type)
         try:
             msg_resp = (
                 self._client.table("messages")
@@ -205,22 +248,21 @@ class SupabaseConversationRepository(ConversationRepository):
         }
 
     def _create_conversation_sync(
-        self, client_id: str, title: str, language: str
+        self, owner_id: str, title: str, language: str, owner_type: str = "client"
     ) -> Dict[str, Any]:
         cleaned_title = (title or "").strip()[:120] or "New Pest Inquiry"
         cleaned_lang = (language or "").strip()[:40] or "English (India)"
+        insert_row: Dict[str, Any] = {
+            "title": cleaned_title,
+            "language": cleaned_lang,
+        }
+        if owner_type == "user":
+            insert_row["user_id"] = owner_id
+        else:
+            insert_row["client_id"] = owner_id
+
         try:
-            resp = (
-                self._client.table("conversations")
-                .insert(
-                    {
-                        "client_id": client_id,
-                        "title": cleaned_title,
-                        "language": cleaned_lang,
-                    }
-                )
-                .execute()
-            )
+            resp = self._client.table("conversations").insert(insert_row).execute()
             rows = resp.data or []
             if not rows:
                 raise RuntimeError("Empty insert response from Supabase.")
@@ -246,9 +288,13 @@ class SupabaseConversationRepository(ConversationRepository):
         }
 
     def _get_ai_history_sync(
-        self, conversation_id: str, client_id: str, max_messages: int
+        self,
+        conversation_id: str,
+        owner_id: str,
+        max_messages: int,
+        owner_type: str = "client",
     ) -> List[Dict[str, str]]:
-        conv = self._require_owned_conversation_sync(conversation_id, client_id)
+        conv = self._require_owned_conversation_sync(conversation_id, owner_id, owner_type)
         try:
             msg_resp = (
                 self._client.table("messages")
@@ -277,7 +323,7 @@ class SupabaseConversationRepository(ConversationRepository):
         self,
         *,
         conversation_id: str,
-        client_id: str,
+        owner_id: str,
         user_message: str,
         assistant_reply: str,
         model: str,
@@ -286,8 +332,9 @@ class SupabaseConversationRepository(ConversationRepository):
         structured_analysis: Optional[Dict[str, Any]],
         image_filename: Optional[str],
         language: Optional[str],
+        owner_type: str = "client",
     ) -> int:
-        conv = self._require_owned_conversation_sync(conversation_id, client_id)
+        conv = self._require_owned_conversation_sync(conversation_id, owner_id, owner_type)
         conv_uuid = conv["id"]
 
         user_row: Dict[str, Any] = {
@@ -304,6 +351,8 @@ class SupabaseConversationRepository(ConversationRepository):
             "provider": provider,
             "structured_analysis": structured_analysis,
         }
+
+        owner_col = "user_id" if owner_type == "user" else "client_id"
 
         try:
             insert_resp = (
@@ -328,7 +377,7 @@ class SupabaseConversationRepository(ConversationRepository):
 
             self._client.table("conversations").update(update_fields).eq(
                 "id", conv_uuid
-            ).eq("client_id", client_id).execute()
+            ).eq(owner_col, owner_id).execute()
 
             count_resp = (
                 self._client.table("messages")
@@ -356,11 +405,14 @@ class SupabaseConversationRepository(ConversationRepository):
                 code="database_unavailable",
             ) from exc
 
-    def _delete_conversation_sync(self, conversation_id: str, client_id: str) -> bool:
-        conv = self._require_owned_conversation_sync(conversation_id, client_id)
+    def _delete_conversation_sync(
+        self, conversation_id: str, owner_id: str, owner_type: str = "client"
+    ) -> bool:
+        conv = self._require_owned_conversation_sync(conversation_id, owner_id, owner_type)
+        owner_col = "user_id" if owner_type == "user" else "client_id"
         try:
             self._client.table("conversations").delete().eq("id", conv["id"]).eq(
-                "client_id", client_id
+                owner_col, owner_id
             ).execute()
             return True
         except Exception as exc:
@@ -371,14 +423,160 @@ class SupabaseConversationRepository(ConversationRepository):
                 code="database_unavailable",
             ) from exc
 
-    async def list_conversations(self, client_id: str) -> List[Dict[str, Any]]:
-        return await run_in_threadpool(self._list_conversations_sync, client_id)
+    def _claim_anonymous_conversations_sync(
+        self, client_id: str, user_id: str
+    ) -> List[str]:
+        try:
+            find_resp = (
+                self._client.table("conversations")
+                .select("id,user_id")
+                .eq("client_id", client_id)
+                .execute()
+            )
+            unclaimed_ids = [
+                row["id"]
+                for row in (find_resp.data or [])
+                if row.get("user_id") is None and row.get("id")
+            ]
+            if not unclaimed_ids:
+                return []
+
+            upd_query = (
+                self._client.table("conversations")
+                .update({"user_id": user_id})
+                .eq("client_id", client_id)
+                .in_("id", unclaimed_ids)
+            )
+            if hasattr(upd_query, "is_"):
+                upd_query = upd_query.is_("user_id", "null")
+            upd_resp = upd_query.execute()
+            return [row["id"] for row in (upd_resp.data or []) if row.get("id")]
+        except Exception as exc:
+            logger.warning("Supabase claim_anonymous_conversations failed: %s", type(exc).__name__)
+            raise AppError(
+                message="Database service could not migrate guest conversations right now.",
+                status_code=503,
+                code="database_unavailable",
+            ) from exc
+
+    def _get_or_create_profile_sync(
+        self, user_id: str, email: Optional[str] = None
+    ) -> Dict[str, Any]:
+        try:
+            resp = (
+                self._client.table("profiles")
+                .select("id,email,display_name,role,location,primary_crops,preferred_language,updated_at")
+                .eq("id", user_id)
+                .limit(1)
+                .execute()
+            )
+            rows = resp.data or []
+            if rows:
+                return rows[0]
+
+            default_name = (
+                email.split("@", 1)[0][:40] if email and "@" in email else "CropCare Grower"
+            )
+            profile_payload = {
+                "id": user_id,
+                "email": email,
+                "display_name": default_name,
+                "role": "Grower / Field Scout",
+                "location": "Not specified",
+                "primary_crops": list(DEFAULT_PROFILE_CROPS),
+                "preferred_language": "English (India)",
+            }
+            profile_table = self._client.table("profiles")
+            if hasattr(profile_table, "upsert"):
+                profile_table.upsert(
+                    profile_payload,
+                    on_conflict="id",
+                    ignore_duplicates=True,
+                ).execute()
+                refetch = (
+                    self._client.table("profiles")
+                    .select("id,email,display_name,role,location,primary_crops,preferred_language,updated_at")
+                    .eq("id", user_id)
+                    .limit(1)
+                    .execute()
+                )
+                if refetch.data:
+                    return refetch.data[0]
+                raise RuntimeError("Empty profile upsert response.")
+
+            try:
+                insert_resp = profile_table.insert(profile_payload).execute()
+                inserted = insert_resp.data or []
+                if inserted:
+                    return inserted[0]
+            except Exception:
+                # Re-fetch in case a concurrent request won the first-time profile insert
+                refetch = (
+                    self._client.table("profiles")
+                    .select("id,email,display_name,role,location,primary_crops,preferred_language,updated_at")
+                    .eq("id", user_id)
+                    .limit(1)
+                    .execute()
+                )
+                if refetch.data:
+                    return refetch.data[0]
+                raise
+
+            raise RuntimeError("Empty profile insert response.")
+        except Exception as exc:
+            logger.warning("Supabase get_or_create_profile failed: %s", type(exc).__name__)
+            raise AppError(
+                message="Database service could not load user profile.",
+                status_code=503,
+                code="database_unavailable",
+            ) from exc
+
+    def _update_profile_sync(
+        self, user_id: str, email: Optional[str], data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        self._get_or_create_profile_sync(user_id=user_id, email=email)
+        update_fields = {
+            "display_name": data["display_name"],
+            "role": data["role"],
+            "location": data["location"],
+            "primary_crops": data["primary_crops"],
+            "preferred_language": data["preferred_language"],
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if email:
+            update_fields["email"] = email
+
+        try:
+            resp = (
+                self._client.table("profiles")
+                .update(update_fields)
+                .eq("id", user_id)
+                .execute()
+            )
+            rows = resp.data or []
+            if rows:
+                return rows[0]
+            return self._get_or_create_profile_sync(user_id=user_id, email=email)
+        except Exception as exc:
+            logger.warning("Supabase update_profile failed: %s", type(exc).__name__)
+            raise AppError(
+                message="Database service could not save profile changes.",
+                status_code=503,
+                code="database_unavailable",
+            ) from exc
+
+    async def list_conversations(
+        self, client_id: str, owner_type: str = "client"
+    ) -> List[Dict[str, Any]]:
+        return await run_in_threadpool(
+            self._list_conversations_sync, client_id, owner_type
+        )
 
     async def get_conversation(
-        self, conversation_id: str, client_id: str
+        self, conversation_id: str, client_id: str, owner_type: str = "client"
     ) -> Dict[str, Any]:
         return await run_in_threadpool(
-            self._get_conversation_sync, conversation_id, client_id
+            self._get_conversation_sync, conversation_id, client_id, owner_type
         )
 
     async def create_conversation(
@@ -386,16 +584,21 @@ class SupabaseConversationRepository(ConversationRepository):
         client_id: str,
         title: str = "New Pest Inquiry",
         language: str = "English (India)",
+        owner_type: str = "client",
     ) -> Dict[str, Any]:
         return await run_in_threadpool(
-            self._create_conversation_sync, client_id, title, language
+            self._create_conversation_sync, client_id, title, language, owner_type
         )
 
     async def get_ai_history(
-        self, conversation_id: str, client_id: str, max_messages: int = 16
+        self,
+        conversation_id: str,
+        client_id: str,
+        max_messages: int = 16,
+        owner_type: str = "client",
     ) -> List[Dict[str, str]]:
         return await run_in_threadpool(
-            self._get_ai_history_sync, conversation_id, client_id, max_messages
+            self._get_ai_history_sync, conversation_id, client_id, max_messages, owner_type
         )
 
     async def append_exchange(
@@ -411,11 +614,12 @@ class SupabaseConversationRepository(ConversationRepository):
         structured_analysis: Optional[Dict[str, Any]] = None,
         image_filename: Optional[str] = None,
         language: Optional[str] = None,
+        owner_type: str = "client",
     ) -> int:
         return await run_in_threadpool(
             self._append_exchange_sync,
             conversation_id=conversation_id,
-            client_id=client_id,
+            owner_id=client_id,
             user_message=user_message,
             assistant_reply=assistant_reply,
             model=model,
@@ -424,26 +628,50 @@ class SupabaseConversationRepository(ConversationRepository):
             structured_analysis=structured_analysis,
             image_filename=image_filename,
             language=language,
+            owner_type=owner_type,
         )
 
-    async def delete_conversation(self, conversation_id: str, client_id: str) -> bool:
+    async def delete_conversation(
+        self, conversation_id: str, client_id: str, owner_type: str = "client"
+    ) -> bool:
         return await run_in_threadpool(
-            self._delete_conversation_sync, conversation_id, client_id
+            self._delete_conversation_sync, conversation_id, client_id, owner_type
         )
+
+    async def claim_anonymous_conversations(
+        self, client_id: str, user_id: str
+    ) -> List[str]:
+        return await run_in_threadpool(
+            self._claim_anonymous_conversations_sync, client_id, user_id
+        )
+
+    async def get_or_create_profile(
+        self, user_id: str, email: Optional[str] = None
+    ) -> Dict[str, Any]:
+        return await run_in_threadpool(self._get_or_create_profile_sync, user_id, email)
+
+    async def update_profile(
+        self, user_id: str, email: Optional[str], data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        return await run_in_threadpool(self._update_profile_sync, user_id, email, data)
 
 
 class InMemoryConversationRepository(ConversationRepository):
-    """In-memory development fallback repository enforcing client_id ownership."""
+    """In-memory development fallback repository enforcing client_id or user_id ownership."""
 
     def __init__(self) -> None:
         self._conversations: Dict[str, Dict[str, Any]] = {}
+        self._profiles: Dict[str, Dict[str, Any]] = {}
         self._lock = Lock()
 
     def reset(self) -> None:
         with self._lock:
             self._conversations.clear()
+            self._profiles.clear()
 
-    def _require_owned(self, conversation_id: str, client_id: str) -> Dict[str, Any]:
+    def _require_owned(
+        self, conversation_id: str, owner_id: str, owner_type: str = "client"
+    ) -> Dict[str, Any]:
         conv_uuid = _validate_uuid(conversation_id)
         conv = self._conversations.get(conv_uuid)
         if not conv:
@@ -452,7 +680,7 @@ class InMemoryConversationRepository(ConversationRepository):
                 status_code=404,
                 code="conversation_not_found",
             )
-        if conv["client_id"] != client_id:
+        if not _is_owned_by_actor(conv, owner_id, owner_type):
             raise AppError(
                 message="You do not have permission to access this conversation.",
                 status_code=403,
@@ -460,12 +688,14 @@ class InMemoryConversationRepository(ConversationRepository):
             )
         return conv
 
-    async def list_conversations(self, client_id: str) -> List[Dict[str, Any]]:
+    async def list_conversations(
+        self, client_id: str, owner_type: str = "client"
+    ) -> List[Dict[str, Any]]:
         with self._lock:
             owned = [
                 conv
                 for conv in self._conversations.values()
-                if conv["client_id"] == client_id
+                if _is_owned_by_actor(conv, client_id, owner_type)
             ]
             owned.sort(key=lambda c: c["updated_at"], reverse=True)
             return [
@@ -484,10 +714,10 @@ class InMemoryConversationRepository(ConversationRepository):
             ]
 
     async def get_conversation(
-        self, conversation_id: str, client_id: str
+        self, conversation_id: str, client_id: str, owner_type: str = "client"
     ) -> Dict[str, Any]:
         with self._lock:
-            conv = self._require_owned(conversation_id, client_id)
+            conv = self._require_owned(conversation_id, client_id, owner_type)
             return {
                 "id": conv["id"],
                 "title": conv["title"],
@@ -502,6 +732,7 @@ class InMemoryConversationRepository(ConversationRepository):
         client_id: str,
         title: str = "New Pest Inquiry",
         language: str = "English (India)",
+        owner_type: str = "client",
     ) -> Dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         conv_id = str(uuid.uuid4())
@@ -510,7 +741,8 @@ class InMemoryConversationRepository(ConversationRepository):
         with self._lock:
             self._conversations[conv_id] = {
                 "id": conv_id,
-                "client_id": client_id,
+                "client_id": None if owner_type == "user" else client_id,
+                "user_id": client_id if owner_type == "user" else None,
                 "title": cleaned_title,
                 "language": cleaned_lang,
                 "created_at": now,
@@ -528,10 +760,14 @@ class InMemoryConversationRepository(ConversationRepository):
         }
 
     async def get_ai_history(
-        self, conversation_id: str, client_id: str, max_messages: int = 16
+        self,
+        conversation_id: str,
+        client_id: str,
+        max_messages: int = 16,
+        owner_type: str = "client",
     ) -> List[Dict[str, str]]:
         with self._lock:
-            conv = self._require_owned(conversation_id, client_id)
+            conv = self._require_owned(conversation_id, client_id, owner_type)
             return [
                 {"role": m["role"], "content": m["content"]}
                 for m in conv["messages"][-max_messages:]
@@ -550,10 +786,11 @@ class InMemoryConversationRepository(ConversationRepository):
         structured_analysis: Optional[Dict[str, Any]] = None,
         image_filename: Optional[str] = None,
         language: Optional[str] = None,
+        owner_type: str = "client",
     ) -> int:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
-            conv = self._require_owned(conversation_id, client_id)
+            conv = self._require_owned(conversation_id, client_id, owner_type)
             conv["messages"].append(
                 {
                     "id": str(uuid.uuid4()),
@@ -591,11 +828,69 @@ class InMemoryConversationRepository(ConversationRepository):
             conv["updated_at"] = now
             return len(conv["messages"])
 
-    async def delete_conversation(self, conversation_id: str, client_id: str) -> bool:
+    async def delete_conversation(
+        self, conversation_id: str, client_id: str, owner_type: str = "client"
+    ) -> bool:
         with self._lock:
-            conv = self._require_owned(conversation_id, client_id)
+            conv = self._require_owned(conversation_id, client_id, owner_type)
             self._conversations.pop(conv["id"], None)
             return True
+
+    async def claim_anonymous_conversations(
+        self, client_id: str, user_id: str
+    ) -> List[str]:
+        claimed_ids: List[str] = []
+        with self._lock:
+            for conv in self._conversations.values():
+                if conv.get("client_id") == client_id and conv.get("user_id") is None:
+                    conv["user_id"] = user_id
+                    claimed_ids.append(conv["id"])
+        return claimed_ids
+
+    async def get_or_create_profile(
+        self, user_id: str, email: Optional[str] = None
+    ) -> Dict[str, Any]:
+        with self._lock:
+            existing = self._profiles.get(user_id)
+            if existing:
+                return dict(existing)
+            default_name = (
+                email.split("@", 1)[0][:40] if email and "@" in email else "CropCare Grower"
+            )
+            profile = {
+                "id": user_id,
+                "email": email,
+                "display_name": default_name,
+                "role": "Grower / Field Scout",
+                "location": "Not specified",
+                "primary_crops": list(DEFAULT_PROFILE_CROPS),
+                "preferred_language": "English (India)",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            self._profiles[user_id] = profile
+            return dict(profile)
+
+    async def update_profile(
+        self, user_id: str, email: Optional[str], data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        with self._lock:
+            profile = self._profiles.get(user_id) or {
+                "id": user_id,
+                "email": email,
+            }
+            profile.update(
+                {
+                    "email": email or profile.get("email"),
+                    "display_name": data["display_name"],
+                    "role": data["role"],
+                    "location": data["location"],
+                    "primary_crops": list(data["primary_crops"]),
+                    "preferred_language": data["preferred_language"],
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            self._profiles[user_id] = profile
+            return dict(profile)
 
 
 in_memory_repository = InMemoryConversationRepository()

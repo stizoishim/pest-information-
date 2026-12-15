@@ -169,3 +169,30 @@ CropCare AI 2.1 requires **no persistent local filesystem storage**: conversatio
    - Set `VITE_API_BASE_URL` to your deployed Render HTTPS URL (`https://<your-render-service>.onrender.com`) and deploy.
 4. **Finalize Backend CORS:**
    - Copy your deployed Vercel HTTPS URL (e.g. `https://cropcare-ai.vercel.app`) into `CORS_ORIGINS` (and `FRONTEND_URL` if using a custom domain) in Render Dashboard, then trigger a Render redeploy/restart if needed so live browser requests pass CORS cleanly.
+
+---
+
+## 7. User Accounts & Account-Scoped Data (CropCare AI 3.0 — Phase 2)
+
+CropCare AI 3.0 adds optional Supabase Auth email/password accounts while preserving anonymous guest access and existing guest conversations.
+
+### Public Frontend Environment Variables
+Configure these in `frontend/.env` locally and in Vercel Project Settings (alongside `VITE_API_BASE_URL`):
+- `VITE_SUPABASE_URL` — Supabase project URL (`https://<project-ref>.supabase.co`)
+- `VITE_SUPABASE_ANON_KEY` — Public Supabase anon/publishable key only (never add `SUPABASE_SERVICE_ROLE_KEY` to frontend or Vercel)
+
+### Supabase SQL Migration (`002_user_accounts_and_profiles.sql`)
+After reviewing migration safety and existing data backups, execute [002_user_accounts_and_profiles.sql](file:///c:/Users/itisd/pest/backend/supabase/migrations/002_user_accounts_and_profiles.sql) in **Supabase Dashboard → SQL Editor**:
+- Creates `public.profiles` linked to `auth.users(id)` (`ON DELETE CASCADE`) with RLS policies for authenticated users and `service_role` grants.
+- Adds nullable `user_id` (`UUID REFERENCES auth.users(id) ON DELETE CASCADE`) to `public.conversations`, makes `client_id` nullable for authenticated-only chats, enforces `chk_conversations_owner`, and preserves all existing anonymous `client_id` conversations untouched.
+- Includes documented additive rollback notes inside the migration comments if you need to revert before deleting account rows.
+
+### Supabase Auth Redirect URLs
+In **Supabase Dashboard → Authentication → URL Configuration**, add your local and deployed redirect URLs so email verification and password reset links return cleanly to the app:
+- `http://localhost:5173/login`
+- `http://localhost:5173/reset-password`
+- `https://<your-vercel-domain>/login`
+- `https://<your-vercel-domain>/reset-password`
+
+### Guest-to-Account Conversation Migration
+When a guest signs in or creates an account, the frontend calls `POST /api/auth/claim-anonymous` with both the verified Supabase `Authorization: Bearer <access_token>` and the signed guest `X-Guest-Token`. Only unclaimed conversations (`user_id IS NULL`) matching that `client_id` are migrated to `user_id`, preventing duplicate claims and cross-account access.

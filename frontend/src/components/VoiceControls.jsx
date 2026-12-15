@@ -10,7 +10,7 @@ const SPEED_OPTIONS = [
 
 export function LanguageSelector({ selectedLanguage, onChangeLanguage, disabled = false }) {
   return (
-    <div className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-900/15 bg-emerald-50/70 px-2.5 py-1.5 dark:border-emerald-500/25 dark:bg-[#13221a]">
+    <div className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-900/15 bg-emerald-50/70 px-2 py-1 dark:border-emerald-500/25 dark:bg-[#13221a] sm:px-2.5 sm:py-1.5">
       <Globe className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
       <label htmlFor="voice-language-select" className="sr-only">
         Assistant & Voice Language
@@ -23,7 +23,7 @@ export function LanguageSelector({ selectedLanguage, onChangeLanguage, disabled 
           const found = VOICE_LANGUAGES.find((l) => l.id === e.target.value);
           if (found) onChangeLanguage(found);
         }}
-        className="bg-transparent text-xs font-semibold text-emerald-950 focus:outline-none disabled:opacity-60 dark:text-emerald-100 cursor-pointer"
+        className="max-w-[115px] truncate bg-transparent text-xs font-semibold text-emerald-950 focus:outline-none disabled:opacity-60 dark:text-emerald-100 sm:max-w-none cursor-pointer"
       >
         {VOICE_LANGUAGES.map((lang) => (
           <option

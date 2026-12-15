@@ -5,7 +5,11 @@ import uuid
 
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 
-from app.core.client_auth import get_authenticated_client_id, issue_client_token
+from app.core.client_auth import (
+    AuthenticatedActor,
+    get_current_actor,
+    issue_client_token,
+)
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
 from app.core.rate_limiter import chat_rate_limiter, resolve_client_ip
@@ -69,17 +73,42 @@ async def create_client_token(
     return ClientTokenResponse(token=token, expires_in=expires_in)
 
 
+def _enforce_crud_rate_limit(
+    request: Request,
+    actor: AuthenticatedActor,
+    settings: Settings,
+    action: str,
+    max_requests: int,
+) -> None:
+    client_ip = resolve_client_ip(request, settings)
+    chat_rate_limiter.check_rate_limit(
+        key=f"{action}:{actor.kind}:{actor.id}",
+        max_requests=max_requests,
+        window_seconds=60,
+        max_tracked_keys=settings.rate_limit_max_tracked_keys,
+    )
+    chat_rate_limiter.check_rate_limit(
+        key=f"{action}:ip:{client_ip}",
+        max_requests=max(max_requests * 2, 60),
+        window_seconds=60,
+        max_tracked_keys=settings.rate_limit_max_tracked_keys,
+    )
+
+
 @router.get(
     "/conversations",
     response_model=ConversationListResponse,
     summary="List client conversations",
 )
 async def list_client_conversations(
-    client_id: str = Depends(get_authenticated_client_id),
+    request: Request,
+    actor: AuthenticatedActor = Depends(get_current_actor),
+    settings: Settings = Depends(get_settings),
     repo: ConversationRepository = Depends(_get_repository),
 ) -> ConversationListResponse:
-    """Return persisted conversations belonging exclusively to the authenticated anonymous client."""
-    items = await repo.list_conversations(client_id)
+    """Return persisted conversations belonging exclusively to the authenticated caller."""
+    _enforce_crud_rate_limit(request, actor, settings, "conv_list", 90)
+    items = await repo.list_conversations(actor.id, owner_type=actor.kind)
     return ConversationListResponse(conversations=items)
 
 
@@ -90,11 +119,14 @@ async def list_client_conversations(
 )
 async def get_client_conversation(
     conversation_id: str,
-    client_id: str = Depends(get_authenticated_client_id),
+    request: Request,
+    actor: AuthenticatedActor = Depends(get_current_actor),
+    settings: Settings = Depends(get_settings),
     repo: ConversationRepository = Depends(_get_repository),
 ) -> ConversationDetailResponse:
     """Return a single conversation and all its messages if owned by the caller."""
-    detail = await repo.get_conversation(conversation_id, client_id)
+    _enforce_crud_rate_limit(request, actor, settings, "conv_read", 90)
+    detail = await repo.get_conversation(conversation_id, actor.id, owner_type=actor.kind)
     return ConversationDetailResponse(**detail)
 
 
@@ -104,17 +136,21 @@ async def get_client_conversation(
     summary="Create new chat session",
 )
 async def create_new_chat_session(
+    request: Request,
     payload: Optional[NewConversationRequest] = Body(default=None),
-    client_id: str = Depends(get_authenticated_client_id),
+    actor: AuthenticatedActor = Depends(get_current_actor),
+    settings: Settings = Depends(get_settings),
     repo: ConversationRepository = Depends(_get_repository),
 ) -> NewConversationResponse:
-    """Create a fresh persistent conversation owned by the authenticated anonymous client."""
+    """Create a fresh persistent conversation owned by the authenticated caller."""
+    _enforce_crud_rate_limit(request, actor, settings, "conv_create", 40)
     title = (payload.title if payload else None) or "New Pest Inquiry"
     language = (payload.language if payload else None) or "English (India)"
     created = await repo.create_conversation(
-        client_id=client_id,
+        client_id=actor.id,
         title=title,
         language=language,
+        owner_type=actor.kind,
     )
     return NewConversationResponse(
         conversation_id=created["id"],
@@ -132,11 +168,14 @@ async def create_new_chat_session(
 )
 async def clear_chat_session(
     conversation_id: str,
-    client_id: str = Depends(get_authenticated_client_id),
+    request: Request,
+    actor: AuthenticatedActor = Depends(get_current_actor),
+    settings: Settings = Depends(get_settings),
     repo: ConversationRepository = Depends(_get_repository),
 ) -> DeleteConversationResponse:
     """Delete an owned conversation and its messages."""
-    deleted = await repo.delete_conversation(conversation_id, client_id)
+    _enforce_crud_rate_limit(request, actor, settings, "conv_delete", 40)
+    deleted = await repo.delete_conversation(conversation_id, actor.id, owner_type=actor.kind)
     return DeleteConversationResponse(
         conversation_id=conversation_id,
         deleted=deleted,
@@ -149,14 +188,14 @@ async def clear_chat_session(
 async def chat_with_assistant(
     payload: ChatRequest,
     request: Request,
-    client_id: str = Depends(get_authenticated_client_id),
+    actor: AuthenticatedActor = Depends(get_current_actor),
     settings: Settings = Depends(get_settings),
     repo: ConversationRepository = Depends(_get_repository),
 ) -> ChatResponse:
     """Validate chat input, enforce ownership, persist messages, and generate an AI response."""
     client_ip = resolve_client_ip(request, settings)
     chat_rate_limiter.check_rate_limit(
-        key=f"chat:client:{client_id}",
+        key=f"chat:{actor.kind}:{actor.id}",
         max_requests=settings.chat_rate_limit_max_requests,
         window_seconds=settings.chat_rate_limit_window_seconds,
         max_tracked_keys=settings.rate_limit_max_tracked_keys,
@@ -179,14 +218,16 @@ async def chat_with_assistant(
     if session_id:
         effective_history = await repo.get_ai_history(
             conversation_id=session_id,
-            client_id=client_id,
+            client_id=actor.id,
             max_messages=settings.chat_history_max_messages,
+            owner_type=actor.kind,
         )
     else:
         created = await repo.create_conversation(
-            client_id=client_id,
+            client_id=actor.id,
             title=payload.message[:42],
             language=payload.language or "English (India)",
+            owner_type=actor.kind,
         )
         session_id = created["id"]
         effective_history = [
@@ -204,13 +245,14 @@ async def chat_with_assistant(
 
     history_length = await repo.append_exchange(
         conversation_id=session_id,
-        client_id=client_id,
+        client_id=actor.id,
         user_message=payload.message,
         assistant_reply=ai_result["reply"],
         model=ai_result["model"],
         provider=ai_result.get("provider", settings.ai_provider),
         title_if_default=payload.message[:42],
         language=payload.language,
+        owner_type=actor.kind,
     )
 
     return ChatResponse(
@@ -236,14 +278,14 @@ async def analyze_crop_image(
     conversation_id: Optional[str] = Form(None),
     history: str = Form("[]"),
     language: Optional[str] = Form("English (India)"),
-    client_id: str = Depends(get_authenticated_client_id),
+    actor: AuthenticatedActor = Depends(get_current_actor),
     settings: Settings = Depends(get_settings),
     repo: ConversationRepository = Depends(_get_repository),
 ) -> ImageAnalysisResponse:
     """Validate an uploaded crop image in memory, run AI analysis, and persist metadata only."""
     client_ip = resolve_client_ip(request, settings)
     chat_rate_limiter.check_rate_limit(
-        key=f"chat:client:{client_id}",
+        key=f"chat:{actor.kind}:{actor.id}",
         max_requests=settings.chat_rate_limit_max_requests,
         window_seconds=settings.chat_rate_limit_window_seconds,
         max_tracked_keys=settings.rate_limit_max_tracked_keys,
@@ -302,14 +344,16 @@ async def analyze_crop_image(
             ) from exc
         effective_history = await repo.get_ai_history(
             conversation_id=session_id,
-            client_id=client_id,
+            client_id=actor.id,
             max_messages=settings.chat_history_max_messages,
+            owner_type=actor.kind,
         )
     else:
         created = await repo.create_conversation(
-            client_id=client_id,
+            client_id=actor.id,
             title=f"Image: {safe_filename[:32]}",
             language=language or "English (India)",
+            owner_type=actor.kind,
         )
         session_id = created["id"]
         effective_history = parsed_history[-settings.chat_history_max_messages :]
@@ -326,7 +370,7 @@ async def analyze_crop_image(
 
     history_length = await repo.append_exchange(
         conversation_id=session_id,
-        client_id=client_id,
+        client_id=actor.id,
         user_message=f"[Uploaded crop image: {safe_filename}] {cleaned_question}",
         assistant_reply=result["reply"],
         model=result["model"],
@@ -335,6 +379,7 @@ async def analyze_crop_image(
         structured_analysis=result["analysis"].model_dump(),
         image_filename=safe_filename,
         language=language,
+        owner_type=actor.kind,
     )
 
     return ImageAnalysisResponse(

@@ -49,24 +49,24 @@ export function ChatHistoryPage() {
   return (
     <div className="mx-auto max-w-5xl space-y-6">
       {/* Header Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-900/10 bg-white p-5 shadow-sm dark:border-emerald-500/15 dark:bg-[#101c16]">
-        <div className="relative flex-1 min-w-[220px]">
+      <div className="flex flex-col gap-3 rounded-2xl border border-emerald-900/10 bg-white p-4 shadow-sm dark:border-emerald-500/15 dark:bg-[#101c16] sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <div className="relative w-full min-w-0 sm:flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-800/50 dark:text-emerald-300/50" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search conversation titles or message text..."
-            className="w-full rounded-xl border border-emerald-900/15 bg-emerald-50/40 py-2.5 pl-10 pr-4 text-sm text-emerald-950 placeholder:text-emerald-900/45 focus:border-emerald-600 focus:outline-none dark:border-emerald-500/20 dark:bg-[#0b1610] dark:text-emerald-50"
+            className="min-h-[42px] w-full rounded-xl border border-emerald-900/15 bg-emerald-50/40 py-2.5 pl-10 pr-4 text-sm text-emerald-950 placeholder:text-emerald-900/45 focus:border-emerald-600 focus:outline-none dark:border-emerald-500/20 dark:bg-[#0b1610] dark:text-emerald-50"
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={loadPersistedConversations}
             disabled={conversationsLoading}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-900/15 px-3.5 py-2.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-50 disabled:opacity-60 dark:border-emerald-500/20 dark:text-emerald-200 dark:hover:bg-emerald-900/40 cursor-pointer"
+            className="inline-flex min-h-[40px] flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-xl border border-emerald-900/15 px-3.5 py-2 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-50 disabled:opacity-60 dark:border-emerald-500/20 dark:text-emerald-200 dark:hover:bg-emerald-900/40 cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${conversationsLoading ? "animate-spin" : ""}`} />
             {conversationsLoading ? "Syncing..." : "Refresh"}
@@ -75,7 +75,7 @@ export function ChatHistoryPage() {
           <button
             type="button"
             onClick={handleCreateNew}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 cursor-pointer"
+            className="inline-flex min-h-[40px] flex-1 sm:flex-none items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 cursor-pointer"
           >
             <MessageSquarePlus className="h-4 w-4" />
             New Conversation
@@ -97,8 +97,8 @@ export function ChatHistoryPage() {
           <Database className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
           <span>
             {health?.supabase?.client_initialized
-              ? "Connected to Supabase persistent conversation history (signed anonymous ownership). Uploaded image files are not stored."
-              : "Showing local session & sample conversations. Configure Supabase database tables for persistent cloud history."}
+              ? "Cloud conversation history active. Uploaded crop photos are never stored permanently."
+              : "Using temporary local conversation history on this device."}
           </span>
         </div>
         {conversationsLoading && hasPersistedOrDraft && (
@@ -217,7 +217,7 @@ export function ChatHistoryPage() {
                     type="button"
                     disabled={isDeleting}
                     onClick={() => navigateTo("assistant", { conversationId: conv.id })}
-                    className="rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600 cursor-pointer"
+                    className="min-h-[40px] flex-1 sm:flex-none rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600 cursor-pointer"
                   >
                     Open Chat
                   </button>
@@ -226,7 +226,7 @@ export function ChatHistoryPage() {
                     disabled={isDeleting}
                     onClick={() => deleteConversation(conv.id)}
                     aria-label={`Delete ${conv.title}`}
-                    className="rounded-xl border border-rose-500/20 p-2 text-rose-700 transition hover:bg-rose-50 disabled:opacity-60 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
+                    className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-rose-500/20 p-2 text-rose-700 transition hover:bg-rose-50 disabled:opacity-60 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
                   >
                     {isDeleting ? (
                       <Loader2 className="h-4 w-4 animate-spin" />

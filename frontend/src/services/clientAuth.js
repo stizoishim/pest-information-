@@ -4,6 +4,32 @@ import { STORAGE_KEYS } from "./storageService.js";
 const TOKEN_STORAGE_KEY = STORAGE_KEYS.clientToken;
 
 let pendingTokenPromise = null;
+let activeUserAccessToken = "";
+let userTokenRefresher = null;
+
+export function setActiveUserSessionToken(token) {
+  activeUserAccessToken = typeof token === "string" ? token.trim() : "";
+}
+
+export function getActiveUserSessionToken() {
+  return activeUserAccessToken;
+}
+
+export function registerUserTokenRefresher(fn) {
+  userTokenRefresher = typeof fn === "function" ? fn : null;
+}
+
+export async function tryRefreshUserSessionToken() {
+  if (!userTokenRefresher) return "";
+  try {
+    const refreshed = await userTokenRefresher();
+    const clean = typeof refreshed === "string" ? refreshed.trim() : "";
+    activeUserAccessToken = clean;
+    return clean;
+  } catch {
+    return "";
+  }
+}
 
 export function getStoredClientToken() {
   try {
@@ -49,12 +75,12 @@ export async function fetchNewClientToken() {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to initialize anonymous session (${response.status}).`);
+      throw new Error(`Failed to initialize guest session (${response.status}).`);
     }
 
     const data = await response.json();
     if (!data?.token) {
-      throw new Error("Server did not return a valid client session token.");
+      throw new Error("Server did not return a valid session token.");
     }
 
     setStoredClientToken(data.token);
@@ -76,7 +102,6 @@ export async function refreshClientToken(failedToken = "") {
   if (!failedToken || current === failedToken) {
     clearStoredClientToken();
   } else if (current) {
-    // Another concurrent request already refreshed the token
     return current;
   }
   return fetchNewClientToken();

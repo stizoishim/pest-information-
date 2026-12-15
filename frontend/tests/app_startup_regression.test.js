@@ -33,6 +33,7 @@ const BROWSER_GLOBALS = new Set([
   "String",
   "Symbol",
   "URL",
+  "URLSearchParams",
   "clearTimeout",
   "console",
   "decodeURIComponent",

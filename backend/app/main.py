@@ -3,6 +3,7 @@ from typing import Optional
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.health import router as health_router
 from app.core.config import Settings, get_settings
@@ -40,12 +41,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         allow_origins=cfg.cors_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization", "Accept"],
+        allow_headers=["Content-Type", "Authorization", "Accept", "X-Guest-Token"],
     )
 
     register_exception_handlers(app)
 
     app.include_router(health_router, prefix="/api")
+    app.include_router(auth_router, prefix="/api")
     app.include_router(chat_router, prefix="/api")
 
     @app.get("/", tags=["Root"])

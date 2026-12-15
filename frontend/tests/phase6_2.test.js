@@ -351,11 +351,14 @@ describe("Phase 6.2 production bundle hygiene", () => {
       "SUPABASE_SERVICE_ROLE_KEY",
       "CLIENT_TOKEN_SECRET",
       "AIzaSy",
-      "sb_secret_",
       "sk-proj-",
       "data:image/jpeg;base64,",
       "data:image/png;base64,",
       "data:image/webp;base64,",
+    ];
+    // Match actual token-shaped Supabase secret keys without flagging @supabase/supabase-js's built-in browser guard string.
+    const forbiddenRegexes = [
+      /sb_secret_[A-Za-z0-9_-]{12,}/,
     ];
 
     const secretEnvKeys = new Set([
@@ -386,6 +389,13 @@ describe("Phase 6.2 production bundle hygiene", () => {
           contents.includes(pattern),
           false,
           `Bundle asset ${file} must not contain ${pattern}`
+        );
+      }
+      for (const regex of forbiddenRegexes) {
+        assert.equal(
+          regex.test(contents),
+          false,
+          `Bundle asset ${file} must not match secret pattern ${regex}`
         );
       }
       for (const { key, val } of loadedSecretEntries) {

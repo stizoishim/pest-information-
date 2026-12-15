@@ -7,6 +7,12 @@ import { PageLoadingFallback } from "./components/PageLoadingFallback";
 const LandingPage = lazy(() =>
   import("./pages/LandingPage").then((m) => ({ default: m.LandingPage }))
 );
+const AuthPage = lazy(() =>
+  import("./pages/AuthPage").then((m) => ({ default: m.AuthPage }))
+);
+const AccountPage = lazy(() =>
+  import("./pages/AccountPage").then((m) => ({ default: m.AccountPage }))
+);
 const DashboardPage = lazy(() =>
   import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
 );
@@ -47,6 +53,20 @@ function PageRouter() {
     );
   }
 
+  if (activePage === "login" || activePage === "signup" || activePage === "resetPassword") {
+    const mode =
+      activePage === "signup"
+        ? "signup"
+        : activePage === "resetPassword"
+        ? "reset"
+        : "login";
+    return (
+      <Suspense fallback={<PageLoadingFallback fullScreen />}>
+        <AuthPage mode={mode} />
+      </Suspense>
+    );
+  }
+
   const renderPage = () => {
     switch (activePage) {
       case "dashboard":
@@ -61,6 +81,8 @@ function PageRouter() {
         return <ExpertAssistancePage />;
       case "history":
         return <ChatHistoryPage />;
+      case "account":
+        return <AccountPage />;
       case "settings":
         return <SettingsPage />;
       case "about":

@@ -196,3 +196,53 @@ class DeleteConversationResponse(BaseModel):
     deleted: bool
     cleared: bool
     message: str
+
+
+class AccountProfileResponse(BaseModel):
+    """Authenticated user account profile stored in Supabase."""
+
+    id: str
+    email: Optional[str] = None
+    email_verified: bool = False
+    display_name: str
+    role: str
+    location: str
+    primary_crops: List[str]
+    preferred_language: str
+    updated_at: Optional[datetime] = None
+
+
+class UpdateProfileRequest(BaseModel):
+    """Allowed profile fields updatable by an authenticated user."""
+
+    display_name: str = Field(..., min_length=1, max_length=80)
+    role: str = Field(default="Grower / Field Scout", min_length=1, max_length=80)
+    location: str = Field(default="Not specified", min_length=1, max_length=120)
+    primary_crops: List[str] = Field(default_factory=list, max_length=12)
+    preferred_language: str = Field(default="English (India)", min_length=2, max_length=40)
+
+    @field_validator("display_name", "role", "location", "preferred_language")
+    @classmethod
+    def clean_text_fields(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Profile text field cannot be blank.")
+        return cleaned
+
+    @field_validator("primary_crops")
+    @classmethod
+    def clean_crops(cls, crops: List[str]) -> List[str]:
+        cleaned: List[str] = []
+        for crop in crops:
+            item = str(crop).strip()[:40]
+            if item and item not in cleaned:
+                cleaned.append(item)
+        return cleaned[:12]
+
+
+class ClaimAnonymousResponse(BaseModel):
+    """Summary of unclaimed guest conversations migrated to an authenticated account."""
+
+    claimed_count: int
+    conversation_ids: List[str]
+    message: str

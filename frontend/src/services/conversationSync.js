@@ -173,3 +173,22 @@ export function mergeServerConversations(
 
   return [...localDrafts, ...mergedBackend, ...fallbackDemos];
 }
+
+/**
+ * Guard async conversation responses so older requests or previous actor sessions
+ * (e.g. an in-flight guest fetch finishing after login) never overwrite current state.
+ */
+export function isFreshActorResponse({
+  requestSeq,
+  currentSeq,
+  requestEpoch,
+  currentEpoch,
+  requestActorKey,
+  currentActorKey,
+}) {
+  return (
+    requestSeq === currentSeq &&
+    requestEpoch === currentEpoch &&
+    requestActorKey === currentActorKey
+  );
+}

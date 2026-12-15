@@ -49,16 +49,16 @@ export function PestLibraryPage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">
-      {/* Demonstration Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 dark:border-amber-400/20 dark:bg-amber-950/30 dark:text-amber-200">
+      {/* Educational Reference Notice */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/25 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950 dark:border-emerald-400/20 dark:bg-emerald-950/30 dark:text-emerald-200">
         <div className="flex items-center gap-2">
-          <Database className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+          <Database className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
           <span>
-            <strong>Demonstration Knowledge Base:</strong> Displaying sample educational pest
-            records until the verified Supabase knowledge base is connected in Phase 4.
+            <strong>Curated Pest Reference:</strong> Educational summaries of common crop pests,
+            visual symptoms, and IPM practices. Always confirm diagnoses with a local expert.
           </span>
         </div>
-        <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold">
+        <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold">
           {filteredPests.length} of {DEMONSTRATION_PESTS.length} pests shown
         </span>
       </div>
@@ -169,8 +169,8 @@ export function PestLibraryPage() {
                     </div>
                   </div>
 
-                  <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
-                    Demo
+                  <span className="shrink-0 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
+                    IPM Guide
                   </span>
                 </div>
 
@@ -251,8 +251,8 @@ export function PestLibraryPage() {
                     <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
                       {activePest.category}
                     </span>
-                    <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                      Demonstration Record
+                    <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                      Educational Reference
                     </span>
                   </div>
                   <h2
