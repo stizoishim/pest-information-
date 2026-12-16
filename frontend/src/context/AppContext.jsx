@@ -27,6 +27,13 @@ import {
   updateAccountProfile,
 } from "../services/authService";
 import {
+  cancelConsultationRequest,
+  createConsultationRequest,
+  fetchConsultationDetail,
+  fetchConsultations,
+  fetchVerifiedExperts,
+} from "../services/consultationService";
+import {
   clearStoredClientToken,
   getStoredClientToken,
   registerUserTokenRefresher,
@@ -220,10 +227,21 @@ export function AppProvider({ children }) {
   const [deletingConversationId, setDeletingConversationId] = useState(null);
   const [conversationsError, setConversationsError] = useState(null);
 
-  // Persistent local expert consultation requests
-  const [consultationRequests, setConsultationRequests] = useState(() =>
-    loadJsonFromStorage(STORAGE_KEYS.consultations, [])
-  );
+  // Account-scoped backend consultation requests & verified expert directory
+  const [consultationRequests, setConsultationRequests] = useState([]);
+  const [consultationsLoading, setConsultationsLoading] = useState(false);
+  const [consultationsError, setConsultationsError] = useState(null);
+  const [selectedConsultation, setSelectedConsultation] = useState(null);
+  const [consultationDetailLoading, setConsultationDetailLoading] = useState(false);
+  const [consultationSubmitting, setConsultationSubmitting] = useState(false);
+  const [cancellingConsultationId, setCancellingConsultationId] = useState(null);
+  const [expertsDirectory, setExpertsDirectory] = useState({
+    experts: [],
+    verified_available: false,
+    notice: "",
+  });
+  const [expertsLoading, setExpertsLoading] = useState(false);
+  const [expertsError, setExpertsError] = useState(null);
 
   // Notification read state
   const [readNotifications, setReadNotifications] = useState([]);
@@ -266,6 +284,8 @@ export function AppProvider({ children }) {
     setConversations(createInitialDemoConversations());
     setActiveConversationId("demo-conv-ipm");
     setConsultationRequests([]);
+    setConsultationsError(null);
+    setSelectedConsultation(null);
     setReadNotifications([]);
     if (typeof localStorage !== "undefined") {
       try {
@@ -404,6 +424,89 @@ export function AppProvider({ children }) {
       }
     }
   }, [accountConfigured]);
+
+  const loadExpertsDirectory = useCallback(async () => {
+    setExpertsLoading(true);
+    setExpertsError(null);
+    try {
+      const data = await fetchVerifiedExperts();
+      setExpertsDirectory({
+        experts: Array.isArray(data?.experts) ? data.experts : [],
+        verified_available: Boolean(data?.verified_available),
+        notice: data?.notice || "",
+      });
+    } catch (err) {
+      setExpertsError(
+        err?.message || "Unable to verify agricultural expert directory status right now."
+      );
+    } finally {
+      setExpertsLoading(false);
+    }
+  }, []);
+
+  const loadConsultations = useCallback(async () => {
+    if (!activeUserIdRef.current) {
+      setConsultationRequests([]);
+      setConsultationsError(null);
+      return;
+    }
+
+    const reqEpoch = actorEpochRef.current;
+    const expectedUserId = activeUserIdRef.current;
+    setConsultationsLoading(true);
+    setConsultationsError(null);
+
+    try {
+      const data = await fetchConsultations();
+      if (
+        reqEpoch !== actorEpochRef.current ||
+        activeUserIdRef.current !== expectedUserId
+      ) {
+        return;
+      }
+      setConsultationRequests(Array.isArray(data?.consultations) ? data.consultations : []);
+    } catch (err) {
+      if (
+        reqEpoch !== actorEpochRef.current ||
+        activeUserIdRef.current !== expectedUserId
+      ) {
+        return;
+      }
+      setConsultationsError(
+        err?.message || "Unable to load your consultation requests right now."
+      );
+    } finally {
+      if (reqEpoch === actorEpochRef.current) {
+        setConsultationsLoading(false);
+      }
+    }
+  }, []);
+
+  const loadConsultationDetail = useCallback(async (consultationId) => {
+    if (!consultationId || !activeUserIdRef.current) return null;
+    const reqEpoch = actorEpochRef.current;
+    const expectedUserId = activeUserIdRef.current;
+    setConsultationDetailLoading(true);
+
+    try {
+      const detail = await fetchConsultationDetail(consultationId);
+      if (
+        reqEpoch !== actorEpochRef.current ||
+        activeUserIdRef.current !== expectedUserId
+      ) {
+        return null;
+      }
+      setSelectedConsultation(detail);
+      setConsultationRequests((prev) =>
+        prev.map((item) => (item.id === detail.id ? { ...item, ...detail } : item))
+      );
+      return detail;
+    } finally {
+      if (reqEpoch === actorEpochRef.current) {
+        setConsultationDetailLoading(false);
+      }
+    }
+  }, []);
 
   const checkBackendHealth = useCallback(async () => {
     setHealthLoading(true);
@@ -586,6 +689,7 @@ export function AppProvider({ children }) {
         }
         if (mounted) {
           await loadPersistedConversations();
+          await loadConsultations();
         }
       } else if (prevUserId && !nextUser) {
         resetAuthClearedSessionState();
@@ -638,6 +742,7 @@ export function AppProvider({ children }) {
   }, [
     accountConfigured,
     loadAccountUserProfile,
+    loadConsultations,
     loadPersistedConversations,
     resetAuthClearedSessionState,
     syncGuestChatsToAccount,
@@ -687,10 +792,6 @@ export function AppProvider({ children }) {
       // Ignore storage errors
     }
   }, [conversations]);
-
-  useEffect(() => {
-    saveJsonToStorage(STORAGE_KEYS.consultations, consultationRequests);
-  }, [consultationRequests]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) || null,
@@ -985,15 +1086,38 @@ export function AppProvider({ children }) {
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
-  const submitConsultationRequest = useCallback((requestData) => {
-    const entry = {
-      id: `consult-${Date.now()}`,
-      ...requestData,
-      status: "Saved Locally on Device",
-      createdAt: new Date().toISOString(),
-    };
-    setConsultationRequests((prev) => [entry, ...prev]);
-    return entry;
+  const submitConsultationRequest = useCallback(async (requestData) => {
+    setConsultationSubmitting(true);
+    try {
+      const created = await createConsultationRequest(requestData);
+      setConsultationRequests((prev) => [
+        created,
+        ...prev.filter((item) => item.id !== created.id),
+      ]);
+      setSelectedConsultation(created);
+      return created;
+    } finally {
+      setConsultationSubmitting(false);
+    }
+  }, []);
+
+  const cancelConsultation = useCallback(async (consultationId, reason = null) => {
+    setCancellingConsultationId(consultationId);
+    try {
+      const res = await cancelConsultationRequest(consultationId, reason);
+      const updated = res?.consultation;
+      if (updated) {
+        setConsultationRequests((prev) =>
+          prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
+        );
+        setSelectedConsultation((curr) =>
+          curr?.id === updated.id ? updated : curr
+        );
+      }
+      return res;
+    } finally {
+      setCancellingConsultationId(null);
+    }
   }, []);
 
   const notifications = useMemo(() => {
@@ -1085,7 +1209,21 @@ export function AppProvider({ children }) {
       clearConversation,
       deleteConversation,
       consultationRequests,
+      consultationsLoading,
+      consultationsError,
+      selectedConsultation,
+      setSelectedConsultation,
+      consultationDetailLoading,
+      consultationSubmitting,
+      cancellingConsultationId,
+      expertsDirectory,
+      expertsLoading,
+      expertsError,
+      loadExpertsDirectory,
+      loadConsultations,
+      loadConsultationDetail,
       submitConsultationRequest,
+      cancelConsultation,
       notifications,
       markAllNotificationsRead,
     }),
@@ -1133,7 +1271,21 @@ export function AppProvider({ children }) {
       clearConversation,
       deleteConversation,
       consultationRequests,
+      consultationsLoading,
+      consultationsError,
+      selectedConsultation,
+      setSelectedConsultation,
+      consultationDetailLoading,
+      consultationSubmitting,
+      cancellingConsultationId,
+      expertsDirectory,
+      expertsLoading,
+      expertsError,
+      loadExpertsDirectory,
+      loadConsultations,
+      loadConsultationDetail,
       submitConsultationRequest,
+      cancelConsultation,
       notifications,
       markAllNotificationsRead,
     ]

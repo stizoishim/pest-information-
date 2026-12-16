@@ -120,7 +120,7 @@ export function DashboardPage() {
           },
           {
             title: "Expert Assistance",
-            desc: "Review verified agricultural extension channels and prepare field notes.",
+            desc: "Submit crop consultation requests, track history, and view verified extension channels.",
             icon: UserCheck,
             action: () => navigateTo("experts"),
           },

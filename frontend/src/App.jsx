@@ -78,7 +78,9 @@ function PageRouter() {
       case "crops":
         return <CropInformationPage />;
       case "experts":
-        return <ExpertAssistancePage />;
+        return <ExpertAssistancePage initialTab="request" />;
+      case "consultations":
+        return <ExpertAssistancePage initialTab="history" />;
       case "history":
         return <ChatHistoryPage />;
       case "account":

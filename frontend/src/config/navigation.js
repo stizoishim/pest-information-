@@ -5,6 +5,7 @@ export const PAGE_ROUTES = {
   pests: "/pests",
   crops: "/crops",
   experts: "/experts",
+  consultations: "/consultations",
   history: "/history",
   settings: "/settings",
   about: "/about",

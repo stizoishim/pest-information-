@@ -5,6 +5,7 @@ import {
   BotMessageSquare,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   History,
   Home,
   Info,
@@ -32,6 +33,7 @@ export const NAV_ITEMS = [
   { id: "pests", label: "Pest Library", icon: BookOpen },
   { id: "crops", label: "Crop Information", icon: Sprout },
   { id: "experts", label: "Expert Assistance", icon: UserCheck },
+  { id: "consultations", label: "My Consultations", icon: ClipboardList },
   { id: "history", label: "Chat History", icon: History },
   { id: "account", label: "Account", icon: User },
   { id: "settings", label: "Settings", icon: Settings },
@@ -57,7 +59,11 @@ const PAGE_TITLES = {
   },
   experts: {
     title: "Expert Assistance",
-    subtitle: "Verified extension guidance & local field scouting notes",
+    subtitle: "Verified specialists, extension channels & consultation requests",
+  },
+  consultations: {
+    title: "Consultation History",
+    subtitle: "Track your submitted agricultural consultation requests and updates",
   },
   history: {
     title: "Chat History",
